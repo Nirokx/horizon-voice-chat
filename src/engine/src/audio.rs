@@ -29,6 +29,25 @@ impl MicQueue {
     }
 }
 
+/// The microphone and speakers the player picked by name ([input, output]); None is the
+/// system default. Read each time the devices open.
+pub static CHOSEN: Mutex<[Option<String>; 2]> = Mutex::new([None, None]);
+
+/// The names of the microphones and speakers the system has now.
+pub fn names() -> (Vec<String>, Vec<String>) {
+    let host = cpal::default_host();
+    let list = |devices: Option<Vec<cpal::Device>>| -> Vec<String> {
+        devices.unwrap_or_default().iter().filter_map(|d| d.name().ok()).collect()
+    };
+    (list(host.input_devices().ok().map(|d| d.collect())), list(host.output_devices().ok().map(|d| d.collect())))
+}
+
+/// The device named `want` among `devices`, else None.
+fn named(devices: Option<Vec<cpal::Device>>, want: Option<String>) -> Option<cpal::Device> {
+    let want = want?;
+    devices?.into_iter().find(|d| d.name().ok().as_deref() == Some(want.as_str()))
+}
+
 /// What opened, for the HUD and `/vc status`.
 #[derive(Clone, Debug)]
 pub struct Devices {
@@ -103,7 +122,10 @@ fn choose(
 }
 
 fn open_output(host: &cpal::Host, mixer: Arc<Mutex<Mixer>>) -> Result<(Stream, String), String> {
-    let device = host.default_output_device().ok_or("no speakers")?;
+    let want = CHOSEN.lock().unwrap()[1].clone();
+    let device = named(host.output_devices().ok().map(|d| d.collect()), want)
+        .or_else(|| host.default_output_device())
+        .ok_or("no speakers")?;
     let name = device.name().unwrap_or_else(|_| "speakers".into());
     let configs = device.supported_output_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_output_config().ok()).ok_or("no usable speaker format")?;
@@ -153,7 +175,10 @@ fn output<T: SizedSample + Send + 'static>(
 }
 
 fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String), String> {
-    let device = host.default_input_device().ok_or("no microphone")?;
+    let want = CHOSEN.lock().unwrap()[0].clone();
+    let device = named(host.input_devices().ok().map(|d| d.collect()), want)
+        .or_else(|| host.default_input_device())
+        .ok_or("no microphone")?;
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let configs = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_input_config().ok()).ok_or("no usable microphone format")?;

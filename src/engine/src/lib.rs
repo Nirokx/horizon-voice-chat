@@ -7,11 +7,13 @@
 pub mod audio;
 pub mod buf;
 pub mod crypt;
+pub mod icons;
 pub mod labels;
 pub mod mix;
 pub mod net;
 pub mod opus;
 pub mod proto;
+pub mod store;
 pub mod ui;
 
 use audio::{AudioIo, Devices, MicQueue};
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "voicechat";
 pub const NAME: &str = "Horizon Voice Chat";
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "2.0.0";
 pub const DESCRIPTION: &str = "Talk with players who use the Simple Voice Chat mod, on servers that have it (unofficial). \
 V opens the menu: controls, hotkeys and groups. Push to talk (Caps Lock) or voice activation.";
 
@@ -654,7 +656,40 @@ impl Voice {
             groups_enabled: session.and_then(|s| s.secret.as_ref()).is_some_and(|s| s.groups),
             groups,
             hotkeys,
+            devices: {
+                let d = self.devices.lock().unwrap();
+                let show = |r: &Result<String, String>, chosen: &Option<String>| match r {
+                    Ok(name) => name.clone(),
+                    Err(e) if e == "not open" => chosen.clone().unwrap_or_else(|| "Default".into()),
+                    Err(e) => format!("({e})"),
+                };
+                let chosen = audio::CHOSEN.lock().unwrap().clone();
+                (show(&d.input, &chosen[0]), show(&d.output, &chosen[1]))
+            },
         }
+    }
+
+    /// Picks microphone (`input`) or speakers `name` (None: the system default), keeps it
+    /// and reopens the sound card with it.
+    fn choose_device(&mut self, input: bool, name: Option<String>) {
+        let i = if input { 0 } else { 1 };
+        audio::CHOSEN.lock().unwrap()[i] = name.clone();
+        store::set(if input { "input_device" } else { "output_device" }, name.as_deref().unwrap_or(""));
+        if let Some(s) = self.session.as_mut() {
+            s.audio = None; // reopened on the next tick
+        }
+    }
+
+    /// The next device after the one in use, the default after the last.
+    fn next_device(&mut self, input: bool) {
+        let (ins, outs) = audio::names();
+        let list = if input { ins } else { outs };
+        let current = audio::CHOSEN.lock().unwrap()[if input { 0 } else { 1 }].clone();
+        let next = match current.and_then(|c| list.iter().position(|n| *n == c)) {
+            Some(i) => list.get(i + 1).cloned(),
+            None => list.first().cloned(),
+        };
+        self.choose_device(input, next);
     }
 
     /// What a click or Enter in the menu asks of the voice chat.
@@ -665,6 +700,7 @@ impl Voice {
             v.session.as_ref().and_then(|s| s.groups.get(&id)).map(|g| (g.name.clone(), g.has_password))
         };
         match action {
+            A::NextDevice(input) => self.next_device(input),
             A::Mode => self.click(0),
             A::Mute => self.click(1),
             A::Disable => self.click(2),
@@ -904,6 +940,105 @@ pub fn hud(ptt_key: &str) -> Vec<Line> {
 
 /// The group names to draw above the players the camera sees, on a `size`
 /// screen.
+/// A player's voice chat icon (talking, whispering, muted, off, not connected to
+/// the voice server), or None: idle, no voice chat, or this client not connected.
+pub fn icon(uuid: u128) -> Option<icons::Icon> {
+    let v = voice();
+    let session = v.session.as_ref().filter(|s| s.secret.is_some())?;
+    let state = session.states.get(&uuid)?;
+    if state.disconnected {
+        return Some(icons::Icon::Disconnected);
+    }
+    if state.disabled {
+        return Some(icons::Icon::Off);
+    }
+    if state.muted {
+        return Some(icons::Icon::Muted);
+    }
+    let talking = v.shared.talking.lock().unwrap().get(&uuid).copied();
+    match talking {
+        Some((at, whisper)) if at.elapsed() < Duration::from_millis(300) => {
+            Some(if whisper { icons::Icon::Whispering } else { icons::Icon::Talking })
+        }
+        _ => None,
+    }
+}
+
+/// The mark Horizon draws by a name without voice chat (its own, Horizon players'),
+/// which the voice chat's icon stands in for while it shows.
+static TAB_FALLBACK: std::sync::OnceLock<fn(u128) -> Option<&'static [(u8, u8, u8, u8, u32)]>> =
+    std::sync::OnceLock::new();
+
+/// Sets [`tab_mark`]'s fallback, once.
+pub fn set_tab_fallback(f: fn(u128) -> Option<&'static [(u8, u8, u8, u8, u32)]>) {
+    let _ = TAB_FALLBACK.set(f);
+}
+
+/// The Tab list's mark after a player's head: the voice chat icon, else the fallback's.
+pub fn tab_mark(uuid: u128) -> Option<&'static [(u8, u8, u8, u8, u32)]> {
+    icon(uuid).map(icons::Icon::mark).or_else(|| TAB_FALLBACK.get().and_then(|f| f(uuid)))
+}
+
+/// Changes whenever a shown icon changes: the Tab list keeps its layout until one of its
+/// inputs changes, and the icons are not among them.
+pub fn icon_epoch() -> u32 {
+    use std::hash::{Hash, Hasher};
+    let ids: Vec<u128> = {
+        let v = voice();
+        match v.session.as_ref() {
+            Some(s) => s.states.keys().copied().collect(),
+            None => return 0,
+        }
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut shown: Vec<(u128, icons::Icon)> = ids.into_iter().filter_map(|id| Some((id, icon(id)?))).collect();
+    shown.sort_by_key(|(id, _)| *id);
+    shown.hash(&mut h);
+    h.finish() as u32
+}
+
+/// 0 or 1, flipped each time [`icon_epoch`] changes: XORed into a Tab list input its layout
+/// cache compares, so the list redraws with the new icons.
+pub fn tab_rebuild_bit() -> u32 {
+    use std::sync::atomic::AtomicU32;
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    static BIT: AtomicU32 = AtomicU32::new(0);
+    let now = icon_epoch();
+    if LAST.swap(now, Ordering::Relaxed) != now {
+        BIT.fetch_xor(1, Ordering::Relaxed);
+    }
+    BIT.load(Ordering::Relaxed)
+}
+
+/// Over players' heads: their group label (when they are in one and the setting is on) and
+/// their voice chat icon (talking, whispering, muted, off, not connected; nothing while idle).
+pub fn overhead(camera: &labels::Camera, size: [f32; 2]) -> Vec<labels::Overhead> {
+    let shown: Vec<([f64; 3], Option<(String, bool)>, u128)> = {
+        let v = voice();
+        let Some(session) = v.session.as_ref().filter(|s| s.secret.is_some()) else {
+            return Vec::new();
+        };
+        let players = v.shared.players.lock().unwrap();
+        players
+            .iter()
+            .map(|(id, eye)| {
+                let group = v
+                    .settings
+                    .group_labels
+                    .then(|| {
+                        let group = session.states.get(id)?.group?;
+                        let g = session.groups.get(&group).filter(|g| !g.hidden || session.group == Some(group))?;
+                        Some((g.name.clone(), session.group == Some(group)))
+                    })
+                    .flatten();
+                (*eye, group, *id)
+            })
+            .collect()
+    };
+    let with_icons: Vec<_> = shown.into_iter().map(|(eye, group, id)| (eye, group, icon(id))).collect();
+    labels::place_overhead(camera, size, &with_icons)
+}
+
 pub fn group_labels(camera: &labels::Camera, size: [f32; 2]) -> Vec<labels::Label> {
     let v = voice();
     let Some(session) = v.session.as_ref().filter(|s| v.settings.group_labels && s.secret.is_some()) else {
@@ -951,7 +1086,51 @@ const HELP: &[&str] = &[
     "/vc groups - the server's groups",
     "/vc join <group> [password], /vc leave",
     "/vc create <name> [password] [normal|open|isolated]",
+    "/vc devices - microphones and speakers; /vc mic <n|default>, /vc speakers <n|default>",
+    "/vc keys - the hotkeys; /vc key <menu|ptt|whisper|mute|off> <key|none> - change one",
 ];
+
+/// True when the game keeps the hotkeys (Options > Controls, the mod API's key mappings):
+/// then `/vc key` and `/vc keys` point there instead of keeping their own.
+pub static KEYS_IN_CONTROLS: AtomicBool = AtomicBool::new(false);
+
+/// A hotkey as bound now: `key.<name>` in the settings file, else its default.
+pub fn bound(name: &str, default: &str) -> String {
+    store::get(&format!("key.{name}")).unwrap_or_else(|| default.to_owned())
+}
+
+/// The hotkey a `/vc key` action names: (its key name, its default).
+fn hotkey(action: &str) -> Option<(&'static str, &'static str)> {
+    Some(match action {
+        "menu" => (KEY_MENU, DEFAULT_MENU),
+        "ptt" | "push_to_talk" | "talk" => (KEY_PTT, DEFAULT_PTT),
+        "whisper" => (KEY_WHISPER, DEFAULT_WHISPER),
+        "mute" => (KEY_MUTE, DEFAULT_MUTE),
+        "off" | "disable" | "toggle" => (KEY_DISABLE, DEFAULT_DISABLE),
+        _ => return None,
+    })
+}
+
+/// `v`, `caps.lock`, `f6`, `key.keyboard.v`, `none` as the game names keys.
+fn key_name(text: &str) -> String {
+    let t = text.to_ascii_lowercase();
+    if t == "none" || t == "unbind" {
+        return "key.keyboard.unknown".into();
+    }
+    if t.starts_with("key.") {
+        return t;
+    }
+    let t = match t.as_str() {
+        "caps" | "capslock" => "caps.lock".to_owned(),
+        "lshift" => "left.shift".to_owned(),
+        "rshift" => "right.shift".to_owned(),
+        "lctrl" | "lcontrol" => "left.control".to_owned(),
+        "ralt" => "right.alt".to_owned(),
+        "lalt" => "left.alt".to_owned(),
+        other => other.replace('_', "."),
+    };
+    format!("key.keyboard.{t}")
+}
 
 /// `/vc …`, without the slash: the chat lines it answers, or None when the
 /// command isn't the voice chat's.
@@ -1010,6 +1189,57 @@ pub fn command(line: &str) -> Option<Vec<String>> {
                 None => vec![format!("No voice chat player named {name}")],
             }
         }
+        ["devices"] => {
+            let (ins, outs) = audio::names();
+            let chosen = audio::CHOSEN.lock().unwrap().clone();
+            let mut lines = vec!["Microphones (/vc mic <number|default>):".to_owned()];
+            for (i, n) in ins.iter().enumerate() {
+                let mark = if chosen[0].as_deref() == Some(n.as_str()) { " <" } else { "" };
+                lines.push(format!("  {}. {n}{mark}", i + 1));
+            }
+            lines.push("Speakers (/vc speakers <number|default>):".to_owned());
+            for (i, n) in outs.iter().enumerate() {
+                let mark = if chosen[1].as_deref() == Some(n.as_str()) { " <" } else { "" };
+                lines.push(format!("  {}. {n}{mark}", i + 1));
+            }
+            lines
+        }
+        ["mic" | "speakers", which] => {
+            let input = args[0] == "mic";
+            let (ins, outs) = audio::names();
+            let list = if input { ins } else { outs };
+            let name = if *which == "default" {
+                None
+            } else {
+                match which.parse::<usize>().ok().and_then(|i| list.get(i.wrapping_sub(1))) {
+                    Some(n) => Some(n.clone()),
+                    None => return Some(out("No such device: see /vc devices")),
+                }
+            };
+            v.choose_device(input, name.clone());
+            vec![format!(
+                "{}: {}",
+                if input { "Microphone" } else { "Speakers" },
+                name.unwrap_or_else(|| "system default".into())
+            )]
+        }
+        ["keys"] | ["key", ..] if KEYS_IN_CONTROLS.load(Ordering::Relaxed) => {
+            out("Change the voice chat's keys in Options > Controls")
+        }
+        ["keys"] => HOTKEYS
+            .iter()
+            .map(|(name, what, default)| format!("{what}: {}", key_label(&bound(name, default))))
+            .collect(),
+        ["key", action, key] => match hotkey(action) {
+            Some((name, default)) => {
+                let key = key_name(key);
+                store::set(&format!("key.{name}"), &key);
+                let what = HOTKEYS.iter().find(|h| h.0 == name).map_or(name, |h| h.1);
+                let _ = default;
+                vec![format!("{what}: {}", key_label(&key))]
+            }
+            None => out("Hotkeys: menu, ptt, whisper, mute, off"),
+        },
         ["gain", n] => match n.parse::<u32>() {
             Ok(n) if (10..=500).contains(&n) => {
                 v.settings.mic_gain = n;

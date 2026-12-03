@@ -1,0 +1,22 @@
+{
+  "voicechat.category": "Horizon Voice Chat",
+  "voicechat.key.menu": "Open the voice chat menu",
+  "voicechat.key.push_to_talk": "Push to talk",
+  "voicechat.key.whisper": "Whisper",
+  "voicechat.key.mute": "Mute microphone",
+  "voicechat.key.disable": "Voice chat off / on",
+  "voicechat.setting.mode": "Activation",
+  "voicechat.mode.ptt": "Push to talk",
+  "voicechat.mode.voice": "Voice activation",
+  "voicechat.setting.muted": "Microphone muted",
+  "voicechat.setting.disabled": "Voice chat off",
+  "voicechat.setting.volume": "Voice volume (%)",
+  "voicechat.setting.mic_gain": "Microphone gain (%)",
+  "voicechat.setting.threshold": "Activation level (dB)",
+  "voicechat.setting.protocol": "Protocol",
+  "voicechat.protocol.auto": "Automatic",
+  "voicechat.protocol.v26": "Simple Voice Chat 2.6",
+  "voicechat.protocol.v27": "Simple Voice Chat 2.7",
+  "voicechat.setting.hud": "Status in the top left",
+  "voicechat.setting.group_labels": "Group names above players"
+}

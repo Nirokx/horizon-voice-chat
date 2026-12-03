@@ -90,6 +90,44 @@ pub fn place(camera: &Camera, size: [f32; 2], players: &[([f64; 3], String, bool
     placed.into_iter().map(|(_, l)| l).collect()
 }
 
+/// What shows over one player's head: their group label, their voice chat icon, or both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Overhead {
+    /// Centred here, in GUI pixels.
+    pub at: [f32; 2],
+    pub label: Option<(String, u32)>,
+    pub icon: Option<crate::icons::Icon>,
+}
+
+/// [`place`] for labels and icons together (eye position, group name and whether it is the
+/// player's own group, icon), the farthest first so the nearest draws on top.
+pub fn place_overhead(
+    camera: &Camera,
+    size: [f32; 2],
+    players: &[([f64; 3], Option<(String, bool)>, Option<crate::icons::Icon>)],
+) -> Vec<Overhead> {
+    let mut placed: Vec<(f64, Overhead)> = players
+        .iter()
+        .filter(|(_, group, icon)| group.is_some() || icon.is_some())
+        .filter_map(|(eye, group, icon)| {
+            let point = [eye[0], eye[1] + ABOVE_EYES, eye[2]];
+            let d = sub(point, camera.pos);
+            let distance = dot(d, d).sqrt();
+            if distance > RANGE {
+                return None;
+            }
+            let at = project(camera, point, size)?;
+            let on_screen = (0.0..=size[0]).contains(&at[0]) && (0.0..=size[1]).contains(&at[1]);
+            let label = group
+                .as_ref()
+                .map(|(g, ours)| (format!("[{g}]"), if *ours { 0x55FF55 } else { 0xFFFF55 }));
+            on_screen.then(|| (distance, Overhead { at, label, icon: *icon }))
+        })
+        .collect();
+    placed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    placed.into_iter().map(|(_, o)| o).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

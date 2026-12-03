@@ -1,0 +1,58 @@
+# Horizon Voice Chat 2.0.0
+
+Changes since 1.0.1. Port to the Horizon mod API (Nightly 2026-11-22) by Zeropainter2386; original mod
+by Nirokx. Still an unofficial client for the Simple Voice Chat protocol, not affiliated with Simple
+Voice Chat or Max Henkel.
+
+## Install
+
+- Needs Horizon launcher 0.2.108 or newer with **Nightly 2026-11-22** (`f1bb66f`), the newest
+  nightly with an SDK (shown as Latest) as of 2026-12-03.
+- Put `horizon-voice-chat-2.0.0.hmod` in `%APPDATA%\horizon\horizon-native-mods\`.
+- On the launcher's Mods page, press Build and allow native code. You don't build the game yourself:
+  the launcher compiles only the mod against Horizon's prebuilt SDK.
+- You no longer need `opus.dll`, libopus, or any other install.
+
+## Changed
+
+- **New mod format.** It is now a native `.hmod` that uses the Horizon mod API (`api = "0.2"`)
+  instead of the `.hnmod` patch format that injected code into the game. It is pinned to Nightly
+  2026-11-22, where 1.0.1 was pinned to `fdc87ae` (Nightly 2026-11-08).
+- **Opus is built in.** It uses `rusty-opus`, a pure-Rust Opus encoder and decoder, at the same
+  version the game uses. It no longer loads the system libopus at run time, which failed on most
+  Windows machines.
+- **Encryption is pure Rust.** Voice packets still use AES-128-GCM, now written over the `aes` crate
+  instead of `ring`. The launcher refuses `ring` because the game already provides its native
+  library. It passes the NIST GCM test vectors.
+- **Keys are in Options > Controls.** They are listed with the game's own key bindings and changed
+  there: menu (V), push to talk (Caps Lock), whisper (unbound), mute (J), and voice chat off/on (K).
+  Push to talk and whisper read whether the key is held each frame, so Caps Lock works.
+- **The settings page uses the mod API.** It is under Options > Mods > Horizon Voice Chat:
+  activation mode, volumes, microphone gain, activation level, and protocol. Settings and device
+  choices are kept in `config/voicechat/voicechat.txt` in the instance folder.
+
+## Added
+
+- **Device picker:** Mic and Speakers buttons in the V menu step through your audio devices. Also
+  `/vc devices`, `/vc mic <n|default>` and `/vc speakers <n|default>`.
+- **Overhead icons:** a talking, whispering, muted, voice-chat-off or disconnected mark above each
+  player, next to their group label.
+
+- **Where other players are.** 1.0.1 read player positions from inside the game's multiplayer
+  code, which the mod API doesn't expose: a client can only get its own player. 2.0.0 matches names
+  in the Tab list to nearby players in the world, so voices still come from where players stand.
+
+## Known limits
+
+- **Pinned to one game build.** A native mod is built against one Horizon commit. When the nightly
+  changes, the mod needs a manifest bump and probably a rebuild.
+- **Positions need the Tab list:** a player is heard only when their Tab-list name matches their
+  in-world name and they are within voice range of your camera.
+- **No icons in the Tab list yet:** Horizon only added the hooks for this after 2026-11-24.
+- **No SRV record lookup:** the voice port comes from the server, but the address is the one you
+  connected with.
+- **Protocol 2.7 (compatibility 21) is untested live.** The 2.6.x protocol (compatibility 20) is
+  the one that has been tested.
+- **Tested in game** on Nightly 2026-11-22, the newest nightly, with Java Simple Voice Chat players: voice both ways,
+  Caps Lock push to talk, the talking icon, and the speakers picker. Not yet tested: choosing a
+  microphone other than the default.
