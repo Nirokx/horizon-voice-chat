@@ -16,6 +16,8 @@ pub enum Draw {
 pub enum Action {
     Mute,
     Disable,
+    /// The next microphone (`true`) or speakers (`false`), the default after the last.
+    NextDevice(bool),
     Mode,
     Labels,
     Volume(i32),
@@ -59,6 +61,8 @@ pub struct View {
     pub groups: Vec<GroupRow>,
     /// The hotkeys: what each does and the key bound to it, already named.
     pub hotkeys: Vec<(String, String)>,
+    /// The microphone and speakers in use (or why not).
+    pub devices: (String, String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,6 +338,10 @@ impl Menu {
         let mode = if s.mode == Mode::Voice { "Voice activation" } else { "Push to talk" };
         out.button([x, y, w, 12.0], &format!("Activation: {mode}"), Action::Mode, None);
         y += 14.0;
+        out.button([x, y, w, 12.0], &out.fit(&format!("Mic: {}", view.devices.0), w - 4.0), Action::NextDevice(true), None);
+        y += 14.0;
+        out.button([x, y, w, 12.0], &out.fit(&format!("Speakers: {}", view.devices.1), w - 4.0), Action::NextDevice(false), None);
+        y += 14.0;
         toggle(out, &mut y, format!("Group names above players: {}", if s.group_labels { "On" } else { "Off" }), Action::Labels, s.group_labels);
         y += 2.0;
         out.stepper(x, y, w, "Voice volume", &format!("{}%", s.volume), Action::Volume(-25), Action::Volume(25));
@@ -359,7 +367,12 @@ impl Menu {
             out.text(key, [x + w - kw, y], if key == "not bound" { DARK } else { INK });
             y += 10.0;
         }
-        out.text(&out.fit("Change keys in Options > Mods > Horizon Voice Chat", w), [x, y + 1.0], DARK);
+        let hint = if crate::KEYS_IN_CONTROLS.load(std::sync::atomic::Ordering::Relaxed) {
+            "Change keys in Options > Controls"
+        } else {
+            "Change keys with /vc key <action> <key> (/vc keys)"
+        };
+        out.text(&out.fit(hint, w), [x, y + 1.0], DARK);
     }
 
     fn draw_groups(&self, out: &mut Out<'_>, view: &View, x: f32, top: f32, w: f32, bottom: f32) {
@@ -469,6 +482,7 @@ mod tests {
                 GroupRow { id: 2, name: "Secret".into(), has_password: true, members: vec![], ours: false },
             ],
             hotkeys: vec![("Push to talk".into(), "Caps Lock".into()), ("Whisper".into(), "not bound".into())],
+            devices: ("Default".into(), "Default".into()),
         }
     }
 

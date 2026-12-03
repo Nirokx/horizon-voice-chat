@@ -1,38 +1,58 @@
 # Horizon Voice Chat
 
-A native Horizon mod (Minecraft 26.3, Horizon Nightly 2026-11-08, `fdc87ae`) that is a client for
+A native Horizon mod (Minecraft 26.3, **Horizon Nightly 2026-11-22**, `f1bb66f`) that is a client for
 the [Simple Voice Chat](https://github.com/henkelmax/simple-voice-chat) protocol. It uses the same
 protocol as the Java mod, so on any server with the voice chat mod or plugin you can talk with players
 who play on the regular Java launcher with Simple Voice Chat.
 
-- **Menu (V)**: everything without chat commands. The left side has the connection's status, buttons
-  for the microphone, voice chat on/off, push to talk or voice activation and the group names, `-`/`+`
-  for voice volume, microphone gain and the activation level (with a live microphone meter), and
-  **Hotkeys**: every key of the mod as it is bound now. The right side lists the server's groups
-  with their members: **Join** (a password group asks for its password), **Leave** for yours, and
-  **New group** (name, optional password, type, Create). Tab moves between fields, Enter submits,
-  Escape or V closes, the wheel scrolls the groups.
+Original mod by **Nirokx**. Version 2.0.0 ports it to Horizon's mod API (a `.hmod` the launcher builds
+against its prebuilt SDK) by **Zeropainter2386**. See [CHANGELOG-2.0.0.md](CHANGELOG-2.0.0.md).
+
+## Install
+
+1. Use Horizon launcher **0.2.108 or newer** and select **Nightly 2026-11-22** (the newest nightly with an SDK, shown as Latest, as of 2026-12-03). If the launcher can't
+   download the SDK from GitHub, start it with the SDK mirror from the Horizon Discord
+   (`HORIZON_SDK_BASE`); the launcher still checks the SDK against Horizon's release signature.
+2. Put `horizon-voice-chat-2.0.0.hmod` in the game folder's `horizon-native-mods/`
+   (`%APPDATA%\horizon\horizon-native-mods\` on Windows).
+3. On the launcher's Mods page press **Build** and allow native code. Only the mod is compiled; you
+   don't build the game.
+
+Nothing else to install: Opus is built in (pure Rust), so no libopus or `opus.dll`.
+
+## What it does
+
+- **Menu (V)**: the connection's status, microphone and voice chat on/off, push to talk or voice
+  activation, voice volume, microphone gain and activation level (with a live meter), the
+  **Mic** and **Speakers** devices, and the server's groups: **Join** (a password group asks for its
+  password), **Leave**, and **New group**.
 - **Talking**: hold **Caps Lock** (push to talk), or switch to voice activation. Voices come from where
-  the players stand: they get quieter with distance and pan left or right, as the Java mod's do.
-- **Keys** (Options > Mods > Horizon Voice Chat): the menu (V), push to talk (Caps Lock), whisper (not
-  bound), mute the microphone (J), voice chat off/on (K). The menu shows whatever you bind them to.
-- **Groups**: each player's group shows above their head (`[Builders]`; yours in green, others in
-  yellow). Your group and its members are on screen, and `/vc groups` lists every group with its members.
-  Join, leave and create them in the menu, or with `/vc join <group> [password]`, leave with `/vc leave`, make one with
-  `/vc create <name> [password] [normal|open|isolated]`. The server's own `/voicechat` command works too.
+  players stand: quieter with distance, panned left or right.
+- **Keys** (Options > Controls): menu (V), push to talk (Caps Lock), whisper (not bound), mute the
+  microphone (J), voice chat off/on (K).
+- **Above players**: their group name, and an icon when they talk, whisper, are muted, have voice chat
+  off or are disconnected.
 - **On screen** (top left): connecting, talking or whispering, muted, voice chat off, your group, and
   who is talking.
 - **`/vc`**: `status`, `mute`/`unmute`, `off`/`on`, `mode ptt|voice`, `volume <0-200>`,
-  `volume <player> <0-400>`, `gain <10-500>`, `threshold <dB>`, and the group commands above.
-- **Settings page**: activation, microphone, voice chat, voice volume, microphone gain, voice activation
-  level, protocol, status on screen, group names above players.
+  `volume <player> <0-200>`, `gain <10-500>`, `threshold <dB>`, `groups`, `join <group> [password]`,
+  `leave`, `create <name> [password] [normal|open|isolated]`, `devices`, `mic <n|default>`,
+  `speakers <n|default>`. The server's own `/voicechat` command works too.
+- **Settings** (Options > Mods > Horizon Voice Chat): activation, microphone, voice chat, volumes,
+  gain, activation level, protocol, status on screen, group names above players.
 
-Both Simple Voice Chat protocols are supported: **2.6.x** (compatibility version 20, the current
-releases) and **2.7** (21, the pre-release). Automatic asks with 2.6.x only, because a server can kick a
-client that asks with a version it doesn't speak. For a 2.7 server, set Settings > Protocol to 2.7.
+Both Simple Voice Chat protocols are supported: **2.6.x** (compatibility version 20) and **2.7** (21).
+Automatic asks with 2.6.x only; for a 2.7 server set Settings > Protocol to 2.7.
 
-It needs **libopus** (the `opus` package; already installed on most Linux desktops) and uses the
-default microphone and speakers.
+## Known limits
+
+- Pinned to Nightly 2026-11-22 (`f1bb66f`): a newer nightly needs the `[native]` pins in
+  `horizon-mod.toml` and `compatibility.json` moved, and probably a rebuild.
+- The mod API gives a client only its own player, so other players' positions come from matching
+  Tab-list names to players in the world near the camera.
+- No voice icons in the Tab list yet (the hooks for that came after 2026-11-24).
+- No SRV lookup: the server address is the one you connected with.
+- 2.7 servers are untested live.
 
 ## Not affiliated
 
@@ -50,47 +70,45 @@ audio code follow Simple Voice Chat's implementation, and comments name its clas
 is "Copyright (c) Max Henkel - All Rights Reserved". If you are its author and want this changed or
 taken down, open an issue and it will be.
 
-## Build and install
+## Build from source
 
-Uses the Horizon launcher's own Rust and Horizon source (nothing else to install):
+The launcher builds the mod itself from the `.hmod`. To make one:
 
 ```sh
-L=~/.local/share/horizon-launcher
-export PATH=$L/rust/1.99.1-x86_64-unknown-linux-gnu/bin:$PATH CARGO_HOME=$L/cargo
-(cd mixins/voicechat/engine && cargo test --offline && rm -f Cargo.lock)   # the engine's tests
-python3 tools/package.py --install        # target/voicechat-1.0.1.hnmod, copied into the launcher's native mods
+python3 tools/package.py --check-lock <launcher data>/native/prebuilt-package/Cargo.lock --install
 ```
 
-Then build the game with its mods in the launcher. The mod is pinned to Horizon `fdc87ae` because it
-reads the server's custom payloads and the other players' positions inside the game's multiplayer code
-(`game::remote`), which the stable hook points don't offer. A newer Nightly may need the pin in
-`compatibility.json` and `mixins/voicechat/horizon-mixin.toml` moved.
+`Cargo.lock` is committed on purpose: the launcher's build refuses any library version the game
+doesn't lock, so it is the game's lock trimmed to this mod, and `tools/verify_lock.py` checks it
+(version, checksum and dependency edges). Add a crate only if the game's lock has it, and never one
+whose native library the game already links (`ring`, for one).
+
+To type-check or run the engine's tests outside the launcher, point the `horizon-mod-api` path in
+`Cargo.toml` at an unpacked copy of the f1bb66f SDK (the launcher keeps it in `.horizon/sdk/`), then
+`cargo check` and `cargo test -p voicechat-engine`.
 
 ## Layout
 
-- `mixins/voicechat/engine/`: the mod's own crate (built once and cached), with its unit tests
+- `horizon-mod.toml`: id, version, the `[native]` pins
+- `src/lib.rs`: the mod-API hooks (packets, ticks, frame, HUD, keys, commands, settings, the menu)
+- `src/engine/`: the mod's own crate, with its unit tests
   - `proto.rs`: Simple Voice Chat's packets, both versions; `buf.rs`: `FriendlyByteBuf`
-  - `crypt.rs`: AES-128-GCM, as `Secret` encrypts; `opus.rs`: libopus, loaded at run time
-  - `net.rs`: the UDP connection (authenticate, check, keep alive) and the mic thread
-  - `mix.rs`: jitter buffers, distance and panning, resampling; `audio.rs`: microphone and speakers (cpal)
-  - `ui.rs`: the menu; `labels.rs`: group names above players; `lib.rs`: the session, keys, HUD, `/vc` and settings
-- `mixins/voicechat/*.rs`: one small hook adapter per hook point
-- `mixins/voicechat/horizon-mixin.toml`: where each hook goes
-- `tools/package.py`: makes the `.hnmod`
+  - `crypt.rs`: AES-128-GCM over the `aes` crate; `opus.rs`: Opus via `rusty-opus`
+  - `net.rs`: the UDP connection and the mic thread; `mix.rs`: jitter buffers, distance, panning
+  - `audio.rs`: microphone and speakers (cpal) and device choice; `store.rs`: saved settings
+  - `ui.rs`: the menu; `labels.rs`, `icons.rs`: what shows above players; `lib.rs`: the session, keys, HUD, `/vc`
+- `assets/voicechat/lang/en_us.json`: key and setting names
+- `tools/package.py`, `tools/verify_lock.py`: make the `.hmod`, check the lock
 
 ## Tested
 
-- Engine unit tests: the packet formats of both versions, the AES-GCM test vector, Opus through the
-  system libopus, the mixer, distance and panning, the session, the group display, and the menu
-  (hotkeys and groups shown, joining a password group, typing a new group).
-- The bundle applies to Horizon `fdc87ae` with horizon-mixins 0.6.0, and the modded client
-  type-checks (`cargo check -p horizon-client`).
-- Live, against Paper 26.3 with the Simple Voice Chat 2.6.27 plugin: two clients driven by this engine
-  authenticated and connected to voice chat; one heard the other's voice (a test tone through
-  Opus and the server); creating and joining groups, the member lists and the labels above players all
-  came from the server.
-- Not tested yet: the menu on screen in the real game, 2.7 servers live (no 2.7 plugin build is published), a real microphone and speakers
-  in the game, and talking with the Java mod itself.
+- Engine unit tests (22): packets of both versions, the AES-GCM NIST vector and a round trip, Opus
+  encode and decode of a tone, the mixer, the session, the group display and the menu.
+- In the game on Nightly 2026-11-22 (the newest, as of 2026-12-03) against a server with Simple Voice Chat: the mod builds from the
+  `.hmod` in the launcher, connects, the menu, settings and `/vc` work. Voice works both ways with
+  Java Simple Voice Chat players: Caps Lock push to talk is heard on the Java side, Java players are
+  heard with the talking icon above them, and choosing the speakers in the menu works.
+- Not tested yet: 2.7 servers live, and choosing a microphone other than the default.
 
 ## License
 
