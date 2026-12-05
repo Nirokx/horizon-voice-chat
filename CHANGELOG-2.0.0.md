@@ -38,6 +38,12 @@ Voice Chat or Max Henkel.
 - **Overhead icons:** a talking, whispering, muted, voice-chat-off or disconnected mark above each
   player, next to their group label.
 
+- **Builds on Linux.** On Linux (and the BSDs) the mod talks to ALSA directly, loading libasound
+  when it starts, instead of going through cpal. The game already links its own `alsa-sys`, and the
+  launcher refused to build a mod that brought a second copy, so 2.0.0 failed to build on Linux.
+  PulseAudio and PipeWire work through ALSA's `default` device; `/vc devices` lists ALSA's devices
+  (as `aplay -L` does). Windows and macOS still use cpal, unchanged. Reported by shu.n9ne on Discord.
+
 - **Where other players are.** 1.0.1 read player positions from inside the game's multiplayer
   code, which the mod API doesn't expose: a client can only get its own player. 2.0.0 matches names
   in the Tab list to nearby players in the world, so voices still come from where players stand.
@@ -55,4 +61,5 @@ Voice Chat or Max Henkel.
   the one that has been tested.
 - **Tested in game** on Nightly 2026-11-22, the newest nightly, with Java Simple Voice Chat players: voice both ways,
   Caps Lock push to talk, the talking icon, and the speakers picker. Not yet tested: choosing a
-  microphone other than the default.
+  microphone other than the default, and Linux audio in game (the ALSA code is tested against a
+  real libasound, without a sound card).

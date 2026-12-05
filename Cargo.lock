@@ -678,6 +678,7 @@ dependencies = [
  "aes",
  "cpal",
  "getrandom",
+ "libc",
  "rusty-opus",
 ]
 
