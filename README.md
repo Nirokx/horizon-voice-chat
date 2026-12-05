@@ -95,7 +95,7 @@ To type-check or run the engine's tests outside the launcher, point the `horizon
   - `proto.rs`: Simple Voice Chat's packets, both versions; `buf.rs`: `FriendlyByteBuf`
   - `crypt.rs`: AES-128-GCM over the `aes` crate; `opus.rs`: Opus via `rusty-opus`
   - `net.rs`: the UDP connection and the mic thread; `mix.rs`: jitter buffers, distance, panning
-  - `audio.rs`: microphone and speakers (cpal) and device choice; `store.rs`: saved settings
+  - `audio.rs`: microphone and speakers (cpal on Windows and macOS, ALSA loaded at run time on Linux) and device choice; `store.rs`: saved settings
   - `ui.rs`: the menu; `labels.rs`, `icons.rs`: what shows above players; `lib.rs`: the session, keys, HUD, `/vc`
 - `assets/voicechat/lang/en_us.json`: key and setting names
 - `tools/package.py`, `tools/verify_lock.py`: make the `.hmod`, check the lock
