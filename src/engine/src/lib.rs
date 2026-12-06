@@ -37,8 +37,8 @@ pub const KEY_MUTE: &str = "mute";
 pub const KEY_DISABLE: &str = "disable";
 pub const DEFAULT_PTT: &str = "key.keyboard.caps.lock";
 pub const DEFAULT_WHISPER: &str = "key.keyboard.unknown";
-pub const DEFAULT_MUTE: &str = "key.keyboard.m";
-pub const DEFAULT_DISABLE: &str = "key.keyboard.n";
+pub const DEFAULT_MUTE: &str = "key.keyboard.u";
+pub const DEFAULT_DISABLE: &str = "key.keyboard.y";
 pub const KEY_MENU: &str = "menu";
 pub const DEFAULT_MENU: &str = "key.keyboard.v";
 
