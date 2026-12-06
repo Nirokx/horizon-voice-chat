@@ -9,7 +9,17 @@ use crate::net::Mode;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Draw {
     Fill([f32; 4], u32),
-    Text(String, [f32; 2], u32, bool),
+    Label(String, [f32; 2], u32, bool),
+}
+
+impl Draw {
+    /// The text a `Text` draw shows, else None.
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Draw::Label(t, ..) => Some(t),
+            Draw::Fill(..) => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,7 +134,7 @@ impl Out<'_> {
         self.draws.push(Draw::Fill(rect, argb));
     }
     fn text(&mut self, text: &str, at: [f32; 2], rgb: u32) {
-        self.draws.push(Draw::Text(text.to_owned(), at, rgb, true));
+        self.draws.push(Draw::Label(text.to_owned(), at, rgb, true));
     }
     fn width(&self, text: &str) -> f32 {
         (self.measure)(text)
@@ -487,7 +497,7 @@ mod tests {
     }
 
     fn texts(draws: &[Draw]) -> Vec<String> {
-        draws.iter().filter_map(|d| if let Draw::Text(t, ..) = d { Some(t.clone()) } else { None }).collect()
+        draws.iter().filter_map(|d| if let Draw::Label(t, ..) = d { Some(t.clone()) } else { None }).collect()
     }
 
     fn centre(m: &Menu, action: &Action) -> [f32; 2] {

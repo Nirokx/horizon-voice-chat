@@ -1,3 +1,13 @@
+# Horizon Voice Chat 2.0.1
+
+- **Works on Nightly 2026-11-22 and 2026-12-04 from one file.** The `.hmod` now carries `uses.json`
+  (made by `cargo horizon-mod build`), the list of API items the mod uses, so the launcher builds it on
+  any Nightly where those items are unchanged. Checked with `horizon-stage fits`: fits 11-22 (`f1bb66f`)
+  and 12-04 (`8c40222`), 391 items each.
+- Internal renames so Horizon's API scan doesn't mistake the mod's own types for the API's
+  (`Reader`/`Writer` → `PacketReader`/`PacketWriter`, `Draw::Text` → `Draw::Label`). No behaviour change.
+- Includes the Linux ALSA fix.
+
 # Horizon Voice Chat 2.0.0
 
 Changes since 1.0.1. Port to the Horizon mod API (Nightly 2026-11-22) by Zeropainter2386; original mod

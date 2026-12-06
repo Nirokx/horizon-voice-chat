@@ -395,7 +395,7 @@ impl Hooks for Mod {
         for d in draws {
             match d {
                 vc::ui::Draw::Fill(rect, argb) => event.draw.fill(rect, argb),
-                vc::ui::Draw::Text(text, at, rgb, shadow) => event.draw.text(&text, at, 0xFF00_0000 | rgb, shadow),
+                vc::ui::Draw::Label(text, at, rgb, shadow) => event.draw.text(&text, at, 0xFF00_0000 | rgb, shadow),
             }
         }
     }
