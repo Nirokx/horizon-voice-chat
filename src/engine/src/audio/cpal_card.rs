@@ -1,45 +1,28 @@
-//! The sound card: the microphone feeds 48 kHz mono samples to the mic
-//! thread, the speakers pull from the mixer. cpal's streams live on a thread
-//! of their own, as they aren't `Send` everywhere.
+//! The sound card through cpal (Windows, macOS). cpal's streams live on a thread of their own,
+//! as they aren't `Send` everywhere.
+use super::{CHOSEN, Devices, MicQueue};
 use crate::mix::{Mixer, Resampler};
 use crate::opus::SAMPLE_RATE;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Microphone samples waiting for the mic thread; a second at most.
-#[derive(Default)]
-pub struct MicQueue {
-    pub samples: Mutex<VecDeque<f32>>,
-    pub ready: Condvar,
+/// The names of the microphones and speakers the system has now.
+pub fn names() -> (Vec<String>, Vec<String>) {
+    let host = cpal::default_host();
+    let list = |devices: Option<Vec<cpal::Device>>| -> Vec<String> {
+        devices.unwrap_or_default().iter().filter_map(|d| d.name().ok()).collect()
+    };
+    (list(host.input_devices().ok().map(|d| d.collect())), list(host.output_devices().ok().map(|d| d.collect())))
 }
 
-impl MicQueue {
-    pub fn push(&self, samples: &[f32]) {
-        let mut q = self.samples.lock().unwrap();
-        q.extend(samples);
-        let excess = q.len().saturating_sub(SAMPLE_RATE as usize);
-        q.drain(..excess);
-        drop(q);
-        self.ready.notify_one();
-    }
-}
-
-/// What opened, for the HUD and `/vc status`.
-#[derive(Clone, Debug)]
-pub struct Devices {
-    pub input: Result<String, String>,
-    pub output: Result<String, String>,
-}
-
-impl Default for Devices {
-    fn default() -> Self {
-        Self { input: Err("not open".into()), output: Err("not open".into()) }
-    }
+/// The device named `want` among `devices`, else None.
+fn named(devices: Option<Vec<cpal::Device>>, want: Option<String>) -> Option<cpal::Device> {
+    let want = want?;
+    devices?.into_iter().find(|d| d.name().ok().as_deref() == Some(want.as_str()))
 }
 
 pub struct AudioIo {
@@ -103,7 +86,10 @@ fn choose(
 }
 
 fn open_output(host: &cpal::Host, mixer: Arc<Mutex<Mixer>>) -> Result<(Stream, String), String> {
-    let device = host.default_output_device().ok_or("no speakers")?;
+    let want = CHOSEN.lock().unwrap()[1].clone();
+    let device = named(host.output_devices().ok().map(|d| d.collect()), want)
+        .or_else(|| host.default_output_device())
+        .ok_or("no speakers")?;
     let name = device.name().unwrap_or_else(|_| "speakers".into());
     let configs = device.supported_output_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_output_config().ok()).ok_or("no usable speaker format")?;
@@ -153,7 +139,10 @@ fn output<T: SizedSample + Send + 'static>(
 }
 
 fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String), String> {
-    let device = host.default_input_device().ok_or("no microphone")?;
+    let want = CHOSEN.lock().unwrap()[0].clone();
+    let device = named(host.input_devices().ok().map(|d| d.collect()), want)
+        .or_else(|| host.default_input_device())
+        .ok_or("no microphone")?;
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let configs = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_input_config().ok()).ok_or("no usable microphone format")?;
