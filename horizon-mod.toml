@@ -1,6 +1,6 @@
 id = "voicechat"
 name = "Horizon Voice Chat"
-version = "2.0.0"
+version = "2.0.1"
 description = "Talk with players who use the Simple Voice Chat mod, on servers that have it (unofficial). Original mod by Nirokx; port to the Horizon mod API (Nightly 2026-11-22) by Zeropainter2386."
 authors = ["Nirokx", "Zeropainter2386"]
 license = "MIT"

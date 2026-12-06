@@ -3,12 +3,12 @@
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
-pub struct Reader<'a> {
+pub struct PacketReader<'a> {
     data: &'a [u8],
     pos: usize,
 }
 
-impl<'a> Reader<'a> {
+impl<'a> PacketReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
@@ -84,9 +84,9 @@ impl<'a> Reader<'a> {
 }
 
 #[derive(Default)]
-pub struct Writer(pub Vec<u8>);
+pub struct PacketWriter(pub Vec<u8>);
 
-impl Writer {
+impl PacketWriter {
     pub fn new() -> Self {
         Self::default()
     }
@@ -147,25 +147,25 @@ mod tests {
     #[test]
     fn varints_round_trip() {
         for v in [0, 1, 127, 128, 255, 2047, 25565, 2097151, i32::MAX, -1, i32::MIN] {
-            let bytes = Writer::new().varint(v).finish();
-            assert_eq!(Reader::new(&bytes).varint().unwrap(), v);
+            let bytes = PacketWriter::new().varint(v).finish();
+            assert_eq!(PacketReader::new(&bytes).varint().unwrap(), v);
         }
-        assert_eq!(Writer::new().varint(300).finish(), [0xAC, 0x02]);
+        assert_eq!(PacketWriter::new().varint(300).finish(), [0xAC, 0x02]);
     }
 
     #[test]
     fn uuids_are_two_big_endian_longs() {
         let id = 0x0123_4567_89AB_CDEF_FEDC_BA98_7654_3210u128;
-        let bytes = Writer::new().uuid(id).finish();
+        let bytes = PacketWriter::new().uuid(id).finish();
         assert_eq!(&bytes[..8], &0x0123_4567_89AB_CDEFu64.to_be_bytes());
-        assert_eq!(Reader::new(&bytes).uuid().unwrap(), id);
+        assert_eq!(PacketReader::new(&bytes).uuid().unwrap(), id);
     }
 
     #[test]
     fn strings_keep_their_limits() {
-        let bytes = Writer::new().utf("Steve").finish();
+        let bytes = PacketWriter::new().utf("Steve").finish();
         assert_eq!(bytes, b"\x05Steve");
-        assert_eq!(Reader::new(&bytes).utf(16).unwrap(), "Steve");
-        assert!(Reader::new(&bytes).utf(4).is_err());
+        assert_eq!(PacketReader::new(&bytes).utf(16).unwrap(), "Steve");
+        assert!(PacketReader::new(&bytes).utf(4).is_err());
     }
 }

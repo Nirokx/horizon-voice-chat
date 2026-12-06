@@ -37,8 +37,8 @@ pub const KEY_MUTE: &str = "mute";
 pub const KEY_DISABLE: &str = "disable";
 pub const DEFAULT_PTT: &str = "key.keyboard.caps.lock";
 pub const DEFAULT_WHISPER: &str = "key.keyboard.unknown";
-pub const DEFAULT_MUTE: &str = "key.keyboard.j";
-pub const DEFAULT_DISABLE: &str = "key.keyboard.k";
+pub const DEFAULT_MUTE: &str = "key.keyboard.u";
+pub const DEFAULT_DISABLE: &str = "key.keyboard.y";
 pub const KEY_MENU: &str = "menu";
 pub const DEFAULT_MENU: &str = "key.keyboard.v";
 
@@ -1389,7 +1389,7 @@ mod tests {
 
     #[test]
     fn shows_other_players_groups() {
-        use buf::Writer;
+        use buf::PacketWriter;
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let none = |_: &str| None;
         tick(None, &none);
@@ -1397,7 +1397,7 @@ mod tests {
         w.players = vec![(0xA, [0.0, 65.62, 10.0]), (0xB, [3.0, 65.62, 12.0])];
         tick(Some(w), &none);
         // As a 2.6 server sends them: a secret, the groups, then the states.
-        let mut secret = Writer::new();
+        let mut secret = PacketWriter::new();
         secret.raw(&[1; 16]).i32(24454).uuid(0xC).u8(0).i32(1275);
         secret.raw(&48f64.to_be_bytes()).i32(1000).bool(true).utf("127.0.0.1").bool(false);
         {
@@ -1406,17 +1406,17 @@ mod tests {
             s.secret = Some(Secret::parse(&secret.finish()).unwrap());
         }
         for (id, name) in [(0x61u128, "Builders"), (0x62, "Miners")] {
-            let mut g = Writer::new();
+            let mut g = PacketWriter::new();
             g.uuid(id).utf(name).bool(false).bool(true).bool(false).i16(0);
             assert!(payload("voicechat:add_group", &g.finish()));
         }
-        let mut states = Writer::new();
+        let mut states = PacketWriter::new();
         states.i32(3);
         for (id, name, group) in [(0xAu128, "Alex", 0x61u128), (0xB, "Bea", 0x62), (0xC, "Me", 0x61)] {
             states.bool(false).bool(false).uuid(id).utf(name).bool(true).uuid(group);
         }
         assert!(payload("voicechat:states", &states.finish()));
-        let mut joined = Writer::new();
+        let mut joined = PacketWriter::new();
         joined.bool(true).uuid(0x61).bool(false);
         payload("voicechat:joined_group", &joined.finish());
 
@@ -1440,7 +1440,7 @@ mod tests {
         let measure = |t: &str| t.len() as f32 * 6.0;
         let keys = vec![("Push to talk".to_owned(), key_label(DEFAULT_PTT))];
         let draws = menu_draw([480.0, 270.0], [0.0, 0.0], &measure, keys.clone());
-        let has = |d: &[ui::Draw], want: &str| d.iter().any(|d| matches!(d, ui::Draw::Text(t, ..) if t == want));
+        let has = |d: &[ui::Draw], want: &str| d.iter().any(|d| d.text() == Some(want));
         assert!(has(&draws, "Caps Lock") && has(&draws, "Miners (password)") && has(&draws, "Alex, Me"));
         let join = voice().menu.hit_rect(&ui::Action::Join(0x62)).unwrap();
         tick(Some(world("groups.example.net")), &none);

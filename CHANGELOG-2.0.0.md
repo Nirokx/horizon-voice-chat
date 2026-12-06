@@ -1,3 +1,20 @@
+# Horizon Voice Chat 2.0.1
+
+- **Works on Nightly 2026-11-22 and 2026-12-04 from one file.** The `.hmod` now carries `uses.json`
+  (made by `cargo horizon-mod build`), the list of API items the mod uses, so the launcher builds it on
+  any Nightly where those items are unchanged. Checked with `horizon-stage fits`: fits 11-22 (`f1bb66f`)
+  and 12-04 (`8c40222`), 391 items each.
+- Internal renames so Horizon's API scan doesn't mistake the mod's own types for the API's
+  (`Reader`/`Writer` → `PacketReader`/`PacketWriter`, `Draw::Text` → `Draw::Label`). No behaviour change.
+- Includes the Linux ALSA fix.
+- **New default keys: mute (U) and voice chat off/on (Y).** 2.0.0 used J and K, which Customizable
+  Player Models also uses, so picking a model muted the mic. Simple Voice Chat's own M and N are taken
+  too, by World Map (open map, toggle minimap), and B by World Map's waypoints and Horizon's emotes.
+  Menu (V), push to talk (Caps Lock) and whisper (unbound) are unchanged. Keys you set before stay as
+  they were: reset them in **Options > Controls** if they are still J/K.
+- **The on-screen status moved to the top right**, under the effect icons, so World Map's minimap (top
+  left by default) no longer covers it.
+
 # Horizon Voice Chat 2.0.0
 
 Changes since 1.0.1. Port to the Horizon mod API (Nightly 2026-11-22) by Zeropainter2386; original mod
