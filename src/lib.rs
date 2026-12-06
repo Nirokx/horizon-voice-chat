@@ -272,7 +272,7 @@ impl Hooks for Mod {
         vc::menu_sync(host.mod_screen() == Some(vc::ID));
     }
 
-    /// The status in the top left corner, and over each player's head their group and voice chat icon.
+    /// The status in the top right corner, and over each player's head their group and voice chat icon.
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
         if !host.on(vc::ID) {
             return;
@@ -300,13 +300,13 @@ impl Hooks for Mod {
                 }
             }
         }
-        if !host.native_corner_shown(Corner::TopLeft) {
+        if !host.native_corner_shown(Corner::TopRight) {
             return;
         }
         let ptt = bound(host, vc::KEY_PTT, vc::DEFAULT_PTT);
         for line in vc::hud(&ptt) {
             let w = event.draw.text_width(&line.text) + 4.0;
-            let (x, y) = event.corners.place(Corner::TopLeft, w, 12.0);
+            let (x, y) = event.corners.place(Corner::TopRight, w, 12.0);
             event.draw.fill([x, y, w, 12.0], 0x9000_0000);
             event.draw.text(&line.text, [x + 2.0, y + 2.0], 0xFF00_0000 | line.rgb, true);
         }

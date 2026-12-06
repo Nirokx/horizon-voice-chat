@@ -29,10 +29,10 @@ Nothing else to install: Opus is built in (pure Rust), so no libopus or `opus.dl
 - **Talking**: hold **Caps Lock** (push to talk), or switch to voice activation. Voices come from where
   players stand: quieter with distance, panned left or right.
 - **Keys** (Options > Controls): menu (V), push to talk (Caps Lock), whisper (not bound), mute the
-  microphone (J), voice chat off/on (K).
+  microphone (M), voice chat off/on (N).
 - **Above players**: their group name, and an icon when they talk, whisper, are muted, have voice chat
   off or are disconnected.
-- **On screen** (top left): connecting, talking or whispering, muted, voice chat off, your group, and
+- **On screen** (top right, under the effect icons): connecting, talking or whispering, muted, voice chat off, your group, and
   who is talking.
 - **`/vc`**: `status`, `mute`/`unmute`, `off`/`on`, `mode ptt|voice`, `volume <0-200>`,
   `volume <player> <0-200>`, `gain <10-500>`, `threshold <dB>`, `groups`, `join <group> [password]`,
