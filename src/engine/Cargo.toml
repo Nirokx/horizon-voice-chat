@@ -1,0 +1,24 @@
+[package]
+name = "voicechat-engine"
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+description = "An unofficial Simple Voice Chat protocol client for Horizon: protocol, Opus and audio"
+publish = false
+
+# Only crates in Horizon's Cargo.lock, at its versions.
+[dependencies]
+# Opus in pure Rust, the version the game locks (1.x loaded libopus with libloading).
+rusty-opus = "1"
+# AES-128-GCM over the `aes` block cipher and the OS random source: pure Rust, at the game's
+# locked versions (ring would be a second copy of the game's native ring_core library).
+aes = "0.8"
+getrandom = "0.2"
+
+# The sound card. Linux and the BSDs talk to ALSA through libc's dlopen, because the game
+# already links alsa-sys there and Horizon refuses a mod that brings a second copy (cpal would).
+[target.'cfg(not(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd")))'.dependencies]
+cpal = "0.16"
+
+[target.'cfg(any(target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "netbsd"))'.dependencies]
+libc = "0.2"

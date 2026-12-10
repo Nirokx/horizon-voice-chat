@@ -4,7 +4,7 @@
 //! for 26.3) and 21 (2.7, which adds a random connection id, nonces in the
 //! connection check and muted states). The server answers only the version it
 //! has, so the client asks with both.
-use crate::buf::{Reader, Result, Writer};
+use crate::buf::{PacketReader, Result, PacketWriter};
 use crate::crypt::Crypt;
 
 pub const COMPAT_26: i32 = 20;
@@ -41,20 +41,20 @@ pub fn register_payload() -> Vec<u8> {
 }
 
 pub fn request_secret(compat: i32) -> (&'static str, Vec<u8>) {
-    ("voicechat:request_secret", Writer::new().i32(compat).finish())
+    ("voicechat:request_secret", PacketWriter::new().i32(compat).finish())
 }
 
 /// `UpdateStatePacket`: 2.6 sends only whether voice chat is off.
 pub fn update_state(compat: i32, muted: bool, disabled: bool) -> (&'static str, Vec<u8>) {
     if compat >= COMPAT_27 {
-        ("voicechat:client_state", Writer::new().bool(muted).bool(disabled).finish())
+        ("voicechat:client_state", PacketWriter::new().bool(muted).bool(disabled).finish())
     } else {
-        ("voicechat:update_state", Writer::new().bool(disabled).finish())
+        ("voicechat:update_state", PacketWriter::new().bool(disabled).finish())
     }
 }
 
 pub fn join_group(group: u128, password: Option<&str>) -> (&'static str, Vec<u8>) {
-    let mut w = Writer::new();
+    let mut w = PacketWriter::new();
     w.uuid(group).bool(password.is_some());
     if let Some(p) = password {
         w.utf(&clip(p, MAX_GROUP_PASSWORD));
@@ -64,7 +64,7 @@ pub fn join_group(group: u128, password: Option<&str>) -> (&'static str, Vec<u8>
 
 /// Group types: 0 normal, 1 open, 2 isolated.
 pub fn create_group(name: &str, password: Option<&str>, kind: i16) -> (&'static str, Vec<u8>) {
-    let mut w = Writer::new();
+    let mut w = PacketWriter::new();
     w.utf(&clip(name, MAX_GROUP_NAME)).bool(password.is_some());
     if let Some(p) = password {
         w.utf(&clip(p, MAX_GROUP_NAME));
@@ -107,7 +107,7 @@ impl Secret {
     }
 
     pub fn parse_as(data: &[u8], compat: i32) -> Result<Self> {
-        let mut r = Reader::new(data);
+        let mut r = PacketReader::new(data);
         let key: [u8; 16] = r.bytes(16)?.try_into().expect("16 bytes");
         let connection_id = if compat >= COMPAT_27 { Some(r.uuid()?) } else { None };
         let port = r.i32()?;
@@ -210,7 +210,7 @@ pub struct PlayerState {
 }
 
 impl PlayerState {
-    pub fn read(r: &mut Reader, compat: i32) -> Result<Self> {
+    pub fn read(r: &mut PacketReader, compat: i32) -> Result<Self> {
         if compat >= COMPAT_27 {
             let flags = r.u8()?;
             let uuid = r.uuid()?;
@@ -235,12 +235,12 @@ impl PlayerState {
     }
 
     pub fn parse(data: &[u8], compat: i32) -> Result<Self> {
-        let mut r = Reader::new(data);
+        let mut r = PacketReader::new(data);
         Self::read(&mut r, compat)
     }
 
     pub fn parse_all(data: &[u8], compat: i32) -> Result<Vec<Self>> {
-        let mut r = Reader::new(data);
+        let mut r = PacketReader::new(data);
         let count = r.i32()?;
         if count < 0 {
             return Err("negative count");
@@ -262,7 +262,7 @@ pub struct Group {
 
 impl Group {
     pub fn parse(data: &[u8]) -> Result<Self> {
-        let mut r = Reader::new(data);
+        let mut r = PacketReader::new(data);
         Ok(Self {
             id: r.uuid()?,
             name: r.utf(512)?,
@@ -276,13 +276,13 @@ impl Group {
 
 /// `JoinedGroupPacket`: the group, or none, and whether the password was wrong.
 pub fn parse_joined_group(data: &[u8]) -> Result<(Option<u128>, bool)> {
-    let mut r = Reader::new(data);
+    let mut r = PacketReader::new(data);
     let group = if r.bool()? { Some(r.uuid()?) } else { None };
     Ok((group, r.bool()?))
 }
 
 pub fn parse_uuid(data: &[u8]) -> Result<u128> {
-    Reader::new(data).uuid()
+    PacketReader::new(data).uuid()
 }
 
 /// What the client sends over UDP.
@@ -341,7 +341,7 @@ impl Link {
 
     /// `ClientNetworkMessage.writeClient`.
     pub fn write(&self, packet: &Out) -> Vec<u8> {
-        let mut body = Writer::new();
+        let mut body = PacketWriter::new();
         match packet {
             Out::Mic { data, sequence, whispering } => {
                 body.u8(0x1).byte_array(data).i64(*sequence).bool(*whispering);
@@ -366,13 +366,13 @@ impl Link {
             }
         }
         let sealed = self.crypt.encrypt(&body.finish());
-        Writer::new().u8(MAGIC).uuid(self.secret.header_id()).byte_array(&sealed).finish()
+        PacketWriter::new().u8(MAGIC).uuid(self.secret.header_id()).byte_array(&sealed).finish()
     }
 
     /// `ClientNetworkMessage.readPacketClient`. Ok(None) for a packet the
     /// client ignores.
     pub fn read(&self, datagram: &[u8]) -> Result<Option<In>> {
-        let mut r = Reader::new(datagram);
+        let mut r = PacketReader::new(datagram);
         if r.u8()? != MAGIC {
             return Err("not a voice chat packet");
         }
@@ -383,7 +383,7 @@ impl Link {
 }
 
 fn read_plain(plain: &[u8]) -> Result<Option<In>> {
-    let mut r = Reader::new(plain);
+    let mut r = PacketReader::new(plain);
     let packet = match r.u8()? {
         0x2 => {
             let channel = r.uuid()?;
@@ -450,7 +450,7 @@ mod tests {
     use super::*;
 
     fn secret_bytes(compat: i32, voice_host: &str) -> Vec<u8> {
-        let mut w = Writer::new();
+        let mut w = PacketWriter::new();
         w.raw(&[9; 16]);
         if compat >= COMPAT_27 {
             w.uuid(0xC0FFEE);
@@ -485,7 +485,7 @@ mod tests {
 
     #[test]
     fn reads_player_states_of_both_versions() {
-        let mut w = Writer::new();
+        let mut w = PacketWriter::new();
         w.i32(1).bool(true).bool(false).uuid(5).utf("Alex").bool(true).uuid(6);
         let old = PlayerState::parse_all(&w.finish(), COMPAT_26).unwrap();
         assert_eq!(old[0], PlayerState {
@@ -496,7 +496,7 @@ mod tests {
             disconnected: false,
             group: Some(6),
         });
-        let mut w = Writer::new();
+        let mut w = PacketWriter::new();
         w.u8(0b10_0001).uuid(5).utf("Alex").uuid(6);
         let new = PlayerState::parse(&w.finish(), COMPAT_27).unwrap();
         assert!(new.muted && !new.disabled && new.group == Some(6));
@@ -506,7 +506,7 @@ mod tests {
     fn writes_the_authentication_each_version_expects() {
         let link = Link::new(Secret::parse(&secret_bytes(COMPAT_26, "")).unwrap());
         let datagram = link.write(&Out::Authenticate);
-        let mut r = Reader::new(&datagram);
+        let mut r = PacketReader::new(&datagram);
         assert_eq!(r.u8().unwrap(), MAGIC);
         assert_eq!(r.uuid().unwrap(), 0xABCD);
         let plain = link.crypt.decrypt(r.byte_array(MAX_PACKET).unwrap()).unwrap();
@@ -516,7 +516,7 @@ mod tests {
         let link = Link::new(Secret::parse(&secret_bytes(COMPAT_27, "")).unwrap());
         *link.nonce.lock().unwrap() = Some([3; 16]);
         let datagram = link.write(&Out::ConnectionCheck);
-        let mut r = Reader::new(&datagram);
+        let mut r = PacketReader::new(&datagram);
         r.u8().unwrap();
         assert_eq!(r.uuid().unwrap(), 0xC0FFEE);
         let plain = link.crypt.decrypt(r.byte_array(MAX_PACKET).unwrap()).unwrap();
@@ -526,11 +526,11 @@ mod tests {
     #[test]
     fn reads_sound_packets_from_the_server() {
         let link = Link::new(Secret::parse(&secret_bytes(COMPAT_26, "")).unwrap());
-        let mut w = Writer::new();
+        let mut w = PacketWriter::new();
         w.u8(0x2).uuid(1).uuid(2).byte_array(&[1, 2, 3]).i64(7);
         w.raw(&24f32.to_be_bytes()).u8(0b11).utf("music");
         let sealed = link.crypt.encrypt(&w.finish());
-        let datagram = Writer::new().u8(MAGIC).byte_array(&sealed).finish();
+        let datagram = PacketWriter::new().u8(MAGIC).byte_array(&sealed).finish();
         let Some(In::Sound(s)) = link.read(&datagram).unwrap() else { panic!() };
         assert_eq!((s.channel, s.sender, s.sequence), (1, 2, 7));
         assert_eq!(s.kind, SoundKind::Entity { distance: 24.0, whispering: true });
