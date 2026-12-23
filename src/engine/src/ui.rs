@@ -359,7 +359,7 @@ impl Menu {
             out.text(key, [x + w - kw, y], if key == "not bound" { DARK } else { INK });
             y += 10.0;
         }
-        out.text(&out.fit("Change keys in Options > Mods > Horizon Voice Chat", w), [x, y + 1.0], DARK);
+        out.text(&out.fit("Change keys in Options > Controls", w), [x, y + 1.0], DARK);
     }
 
     fn draw_groups(&self, out: &mut Out<'_>, view: &View, x: f32, top: f32, w: f32, bottom: f32) {

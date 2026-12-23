@@ -1,0 +1,13 @@
+[package]
+name = "horizon-voice-chat"
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+description = "An unofficial Simple Voice Chat protocol client for Horizon"
+publish = false
+
+[dependencies]
+# The pinned SDK, fetched into .horizon/sdk/ by any `cargo horizon-mod` command.
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+# The protocol, Opus, the sound card, the mixer and the menu: no game API in it.
+voicechat-engine = { path = "src/engine" }

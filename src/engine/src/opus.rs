@@ -2,6 +2,7 @@
 //! mono, 20 ms frames, as Simple Voice Chat codes them.
 use libloading::Library;
 use std::ffi::{c_int, c_void};
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -31,16 +32,52 @@ struct Api {
     decoder_ctl: Ctl,
 }
 
-const NAMES: &[&str] = &[
-    "libopus.so.0",
-    "libopus.so",
-    "libopus.0.dylib",
-    "libopus.dylib",
-    "/opt/homebrew/lib/libopus.0.dylib",
-    "/usr/local/lib/libopus.0.dylib",
-    "opus.dll",
-    "libopus-0.dll",
-];
+/// The system's libopus, by soname: the loader looks in the system's folders.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn places() -> Vec<PathBuf> {
+    ["libopus.so.0", "libopus.so"].map(PathBuf::from).to_vec()
+}
+
+/// Homebrew's and MacPorts' libopus by full path: a bare name would also be
+/// looked for in the folder the game runs in.
+#[cfg(target_os = "macos")]
+fn places() -> Vec<PathBuf> {
+    ["/opt/homebrew/lib", "/usr/local/lib", "/opt/local/lib"].map(|dir| PathBuf::from(dir).join("libopus.0.dylib")).to_vec()
+}
+
+/// The system folder's (`C:\Windows\System32`) libopus by full path: a bare name
+/// would also be looked for beside the game, in its folder and on the PATH,
+/// where another program could leave its own.
+#[cfg(windows)]
+fn places() -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut buf = [0u16; 512];
+    // SAFETY: the buffer is as long as said; the call writes no more.
+    let n = unsafe { windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    // 0 is a failure, more than the buffer a longer path: load nothing then.
+    let Some(dir) = buf.get(..n).filter(|dir| !dir.is_empty()) else { return Vec::new() };
+    let dir = PathBuf::from(std::ffi::OsString::from_wide(dir));
+    ["opus.dll", "libopus-0.dll", "libopus.dll"].map(|name| dir.join(name)).to_vec()
+}
+
+#[cfg(not(windows))]
+fn open(path: &Path) -> Result<Library, libloading::Error> {
+    // SAFETY: libopus runs no code of its own when it loads.
+    unsafe { Library::new(path) }
+}
+
+#[cfg(windows)]
+fn open(path: &Path) -> Result<Library, libloading::Error> {
+    use libloading::os::windows::{LOAD_LIBRARY_SEARCH_SYSTEM32, Library as Dll};
+    // SAFETY: libopus runs no code of its own when it loads. The flag keeps the
+    // libraries it needs to the system folder too.
+    unsafe { Dll::load_with_flags(path, LOAD_LIBRARY_SEARCH_SYSTEM32) }.map(Library::from)
+}
+
+#[cfg(windows)]
+const HOW: &str = "put a 64-bit opus.dll in Windows' System32 folder";
+#[cfg(not(windows))]
+const HOW: &str = "install the opus package";
 
 fn api() -> Result<&'static Api, String> {
     static API: OnceLock<Result<Api, String>> = OnceLock::new();
@@ -49,14 +86,13 @@ fn api() -> Result<&'static Api, String> {
 
 fn load() -> Result<Api, String> {
     let mut errors = Vec::new();
-    for name in NAMES {
-        // SAFETY: libopus runs no code of its own when it loads.
-        match unsafe { Library::new(name) } {
-            Ok(lib) => return unsafe { symbols(lib) }.map_err(|e| format!("{name}: {e}")),
+    for path in places() {
+        match open(&path) {
+            Ok(lib) => return unsafe { symbols(lib) }.map_err(|e| format!("{}: {e}", path.display())),
             Err(e) => errors.push(e.to_string()),
         }
     }
-    Err(format!("libopus not found (install the opus package): {}", errors.join("; ")))
+    Err(format!("libopus not found ({HOW}): {}", errors.join("; ")))
 }
 
 unsafe fn symbols(lib: Library) -> Result<Api, libloading::Error> {

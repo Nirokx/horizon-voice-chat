@@ -1,0 +1,24 @@
+[package]
+name = "voicechat-engine"
+version = "2.0.0"
+edition = "2024"
+license = "MIT"
+description = "An unofficial Simple Voice Chat protocol client: protocol, Opus and audio"
+publish = false
+
+# The versions the pinned SDK's own lock has, where it has the crate. AES-GCM is in
+# pure Rust: a mod may not bring a second copy of `ring`, which compiles its own
+# native library.
+[dependencies]
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+cpal = "=0.16.0"
+getrandom = "=0.3.4"
+libloading = "=0.8.9"
+
+# One libasound for the game and the mod: exactly the SDK's binding of it.
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa-sys = "=0.3.1"
+
+[target.'cfg(windows)'.dependencies]
+ipconfig = "=0.3.5"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }

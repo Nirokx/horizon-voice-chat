@@ -2,9 +2,10 @@
 //! thread, the speakers pull from the mixer. cpal's streams live on a thread
 //! of their own, as they aren't `Send` everywhere.
 use crate::mix::{Mixer, Resampler};
+use crate::net::{HANG_UP, Shared};
 use crate::opus::SAMPLE_RATE;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig};
+use cpal::{SampleFormat, SizedSample, Stream, StreamConfig, StreamError, SupportedStreamConfig};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -48,30 +49,46 @@ pub struct AudioIo {
 }
 
 impl AudioIo {
-    pub fn start(mixer: Arc<Mutex<Mixer>>, mic: Arc<MicQueue>, devices: Arc<Mutex<Devices>>) -> Self {
+    pub fn start(shared: Arc<Shared>, mixer: Arc<Mutex<Mixer>>, mic: Arc<MicQueue>, devices: Arc<Mutex<Devices>>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = std::thread::Builder::new()
             .name("voicechat-audio".into())
             .spawn(move || {
                 let host = cpal::default_host();
-                let (output, out_info) = match open_output(&host, mixer) {
+                let (output, out_info) = match open_output(&host, mixer, &devices) {
                     Ok((s, name)) => (Some(s), Ok(name)),
                     Err(e) => (None, Err(e)),
                 };
-                let (input, in_info) = match open_input(&host, mic) {
+                let (input, in_info) = match open_input(&host, mic, &devices) {
                     Ok((s, name)) => (Some(s), Ok(name)),
                     Err(e) => (None, Err(e)),
                 };
                 *devices.lock().unwrap() = Devices { input: in_info, output: out_info };
-                while !flag.load(Ordering::Relaxed) {
+                while !flag.load(Ordering::Relaxed) && shared.alive(HANG_UP) {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 drop(input);
                 drop(output);
+                *devices.lock().unwrap() = Devices::default();
             })
             .ok();
         Self { stop, thread }
+    }
+
+    /// Whether the devices closed by themselves, as the game stopped ticking.
+    pub fn closed(&self) -> bool {
+        self.thread.as_ref().is_some_and(JoinHandle::is_finished)
+    }
+}
+
+/// A stream's errors: a device that went away is shown where its name was.
+fn lost(devices: &Arc<Mutex<Devices>>, side: fn(&mut Devices) -> &mut Result<String, String>) -> impl FnMut(StreamError) + Send + 'static {
+    let devices = devices.clone();
+    move |e| {
+        if matches!(e, StreamError::DeviceNotAvailable) {
+            *side(&mut devices.lock().unwrap()) = Err("disconnected".into());
+        }
     }
 }
 
@@ -102,17 +119,17 @@ fn choose(
         .or(default.filter(|d| usable(d.sample_format())))
 }
 
-fn open_output(host: &cpal::Host, mixer: Arc<Mutex<Mixer>>) -> Result<(Stream, String), String> {
+fn open_output(host: &cpal::Host, mixer: Arc<Mutex<Mixer>>, devices: &Arc<Mutex<Devices>>) -> Result<(Stream, String), String> {
     let device = host.default_output_device().ok_or("no speakers")?;
     let name = device.name().unwrap_or_else(|_| "speakers".into());
     let configs = device.supported_output_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_output_config().ok()).ok_or("no usable speaker format")?;
     let config: StreamConfig = supported.config();
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => output::<f32>(&device, &config, mixer, |v| v),
-        SampleFormat::I16 => output::<i16>(&device, &config, mixer, |v| (v * 32767.0) as i16),
-        SampleFormat::I32 => output::<i32>(&device, &config, mixer, |v| (v as f64 * 2147483647.0) as i32),
-        SampleFormat::U16 => output::<u16>(&device, &config, mixer, |v| ((v + 1.0) * 32767.5) as u16),
+        SampleFormat::F32 => output::<f32>(&device, &config, mixer, devices, |v| v),
+        SampleFormat::I16 => output::<i16>(&device, &config, mixer, devices, |v| (v * 32767.0) as i16),
+        SampleFormat::I32 => output::<i32>(&device, &config, mixer, devices, |v| (v as f64 * 2147483647.0) as i32),
+        SampleFormat::U16 => output::<u16>(&device, &config, mixer, devices, |v| ((v + 1.0) * 32767.5) as u16),
         _ => return Err("no usable speaker format".into()),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -123,6 +140,7 @@ fn output<T: SizedSample + Send + 'static>(
     device: &cpal::Device,
     config: &StreamConfig,
     mixer: Arc<Mutex<Mixer>>,
+    devices: &Arc<Mutex<Devices>>,
     convert: fn(f32) -> T,
 ) -> Result<Stream, String> {
     let channels = config.channels as usize;
@@ -146,23 +164,23 @@ fn output<T: SizedSample + Send + 'static>(
                     }
                 }
             },
-            |e| eprintln!("voicechat: speaker error: {e}"),
+            lost(devices, |d| &mut d.output),
             None,
         )
         .map_err(|e| e.to_string())
 }
 
-fn open_input(host: &cpal::Host, mic: Arc<MicQueue>) -> Result<(Stream, String), String> {
+fn open_input(host: &cpal::Host, mic: Arc<MicQueue>, devices: &Arc<Mutex<Devices>>) -> Result<(Stream, String), String> {
     let device = host.default_input_device().ok_or("no microphone")?;
     let name = device.name().unwrap_or_else(|_| "microphone".into());
     let configs = device.supported_input_configs().map(|c| c.collect()).unwrap_or_default();
     let supported = choose(configs, device.default_input_config().ok()).ok_or("no usable microphone format")?;
     let config: StreamConfig = supported.config();
     let stream = match supported.sample_format() {
-        SampleFormat::F32 => input::<f32>(&device, &config, mic, |v| v),
-        SampleFormat::I16 => input::<i16>(&device, &config, mic, |v| v as f32 / 32768.0),
-        SampleFormat::I32 => input::<i32>(&device, &config, mic, |v| (v as f64 / 2147483648.0) as f32),
-        SampleFormat::U16 => input::<u16>(&device, &config, mic, |v| v as f32 / 32768.0 - 1.0),
+        SampleFormat::F32 => input::<f32>(&device, &config, mic, devices, |v| v),
+        SampleFormat::I16 => input::<i16>(&device, &config, mic, devices, |v| v as f32 / 32768.0),
+        SampleFormat::I32 => input::<i32>(&device, &config, mic, devices, |v| (v as f64 / 2147483648.0) as f32),
+        SampleFormat::U16 => input::<u16>(&device, &config, mic, devices, |v| v as f32 / 32768.0 - 1.0),
         _ => return Err("no usable microphone format".into()),
     }?;
     stream.play().map_err(|e| e.to_string())?;
@@ -173,6 +191,7 @@ fn input<T: SizedSample + Send + 'static>(
     device: &cpal::Device,
     config: &StreamConfig,
     mic: Arc<MicQueue>,
+    devices: &Arc<Mutex<Devices>>,
     convert: fn(T) -> f32,
 ) -> Result<Stream, String> {
     let channels = config.channels as usize;
@@ -189,7 +208,7 @@ fn input<T: SizedSample + Send + 'static>(
                 }
                 mic.push(&mono);
             },
-            |e| eprintln!("voicechat: microphone error: {e}"),
+            lost(devices, |d| &mut d.input),
             None,
         )
         .map_err(|e| e.to_string())

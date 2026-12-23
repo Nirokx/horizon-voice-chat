@@ -3,10 +3,11 @@
 //! Java mod on any server that has the voice chat plugin or mod.
 //!
 //! The game thread calls [`tick`], [`payload`], [`key`], [`command`] and the
-//! HUD and settings functions; the voice runs on threads of its own.
+//! HUD and menu functions; the voice runs on threads of its own.
 pub mod audio;
 pub mod buf;
 pub mod crypt;
+pub mod dns;
 pub mod labels;
 pub mod mix;
 pub mod net;
@@ -16,18 +17,14 @@ pub mod ui;
 
 use audio::{AudioIo, Devices, MicQueue};
 use mix::{Listener, Mixer};
-use net::{Conn, Mode, Redirect, Shared, Status};
+use net::{Conn, Mode, Shared, Status};
 use proto::{COMPAT_26, COMPAT_27, Group, PlayerState, Secret};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const ID: &str = "voicechat";
-pub const NAME: &str = "Horizon Voice Chat";
-pub const VERSION: &str = "1.0.0";
-pub const DESCRIPTION: &str = "Talk with players who use the Simple Voice Chat mod, on servers that have it (unofficial). \
-V opens the menu: controls, hotkeys and groups. Push to talk (Caps Lock) or voice activation.";
 
 pub const KEY_PTT: &str = "push_to_talk";
 pub const KEY_WHISPER: &str = "whisper";
@@ -59,7 +56,6 @@ pub struct World<'a> {
     pub listener: Option<Listener>,
     /// Other players by UUID, at their eyes.
     pub players: Vec<(u128, [f64; 3])>,
-    pub redirect: Redirect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +73,7 @@ pub enum Protocol {
     V27,
 }
 
-/// The settings page and what is stored of it.
+/// What the player chose, on the settings page, in the menu or with `/vc`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub mode: Mode,
@@ -107,29 +103,25 @@ impl Default for Settings {
     }
 }
 
-const VOLUMES: [u32; 9] = [0, 25, 50, 75, 100, 125, 150, 175, 200];
-const GAINS: [u32; 8] = [50, 75, 100, 125, 150, 200, 250, 300];
-const THRESHOLDS: [i32; 7] = [-70, -60, -50, -45, -40, -30, -20];
-
-fn next<T: Copy + PartialEq>(list: &[T], v: T) -> T {
-    let i = list.iter().position(|x| *x == v).map_or(0, |i| (i + 1) % list.len());
-    list[i]
-}
-
 impl Settings {
+    /// Choices are kept as the option's index. Versions before 2.0 kept words
+    /// (`voice`, `2.7`), which read as the same option.
     pub fn load(get: &dyn Fn(&str) -> Option<String>) -> Self {
         let d = Self::default();
-        let num = |k: &str| get(k).and_then(|v| v.parse::<i64>().ok());
+        let num = |k: &str| get(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| v.round() as i64);
         Self {
-            mode: if get("mode").as_deref() == Some("voice") { Mode::Voice } else { Mode::PushToTalk },
+            mode: match get("mode").as_deref() {
+                Some("1" | "voice") => Mode::Voice,
+                _ => Mode::PushToTalk,
+            },
             muted: get("muted").as_deref() == Some("true"),
             disabled: get("disabled").as_deref() == Some("true"),
             volume: num("volume").map_or(d.volume, |v| v.clamp(0, 200) as u32),
             mic_gain: num("mic_gain").map_or(d.mic_gain, |v| v.clamp(10, 500) as u32),
             threshold: num("threshold").map_or(d.threshold, |v| v.clamp(-127, 0) as i32),
             protocol: match get("protocol").as_deref() {
-                Some("2.6") => Protocol::V26,
-                Some("2.7") => Protocol::V27,
+                Some("1" | "2.6") => Protocol::V26,
+                Some("2" | "2.7") => Protocol::V27,
                 _ => Protocol::Auto,
             },
             hud: get("hud").as_deref() != Some("false"),
@@ -139,62 +131,21 @@ impl Settings {
 
     pub fn stored(&self) -> Vec<(&'static str, String)> {
         vec![
-            ("mode", if self.mode == Mode::Voice { "voice" } else { "ptt" }.into()),
+            ("mode", if self.mode == Mode::Voice { "1" } else { "0" }.into()),
             ("muted", self.muted.to_string()),
             ("disabled", self.disabled.to_string()),
             ("volume", self.volume.to_string()),
             ("mic_gain", self.mic_gain.to_string()),
             ("threshold", self.threshold.to_string()),
             ("protocol", match self.protocol {
-                Protocol::Auto => "auto",
-                Protocol::V26 => "2.6",
-                Protocol::V27 => "2.7",
+                Protocol::Auto => "0",
+                Protocol::V26 => "1",
+                Protocol::V27 => "2",
             }
             .into()),
             ("hud", self.hud.to_string()),
             ("group_labels", self.group_labels.to_string()),
         ]
-    }
-
-    /// The settings page's buttons, in order.
-    pub fn buttons(&self) -> Vec<String> {
-        let on_off = |b: bool| if b { "On" } else { "Off" };
-        vec![
-            format!("Activation: {}", if self.mode == Mode::Voice { "Voice" } else { "Push to talk" }),
-            format!("Microphone: {}", if self.muted { "Muted" } else { "On" }),
-            format!("Voice chat: {}", on_off(!self.disabled)),
-            format!("Voice volume: {}%", self.volume),
-            format!("Microphone gain: {}%", self.mic_gain),
-            format!("Voice activation level: {} dB", self.threshold),
-            format!("Protocol: {}", match self.protocol {
-                Protocol::Auto => "Automatic",
-                Protocol::V26 => "2.6.x",
-                Protocol::V27 => "2.7",
-            }),
-            format!("Status on screen: {}", on_off(self.hud)),
-            format!("Group names above players: {}", on_off(self.group_labels)),
-        ]
-    }
-
-    pub fn click(&mut self, button: usize) {
-        match button {
-            0 => self.mode = if self.mode == Mode::Voice { Mode::PushToTalk } else { Mode::Voice },
-            1 => self.muted = !self.muted,
-            2 => self.disabled = !self.disabled,
-            3 => self.volume = next(&VOLUMES, self.volume),
-            4 => self.mic_gain = next(&GAINS, self.mic_gain),
-            5 => self.threshold = next(&THRESHOLDS, self.threshold),
-            6 => {
-                self.protocol = match self.protocol {
-                    Protocol::Auto => Protocol::V26,
-                    Protocol::V26 => Protocol::V27,
-                    Protocol::V27 => Protocol::Auto,
-                }
-            }
-            7 => self.hud = !self.hud,
-            8 => self.group_labels = !self.group_labels,
-            _ => {}
-        }
     }
 }
 
@@ -273,18 +224,20 @@ impl Session {
 
 struct Voice {
     settings: Settings,
-    loaded: bool,
     session: Option<Session>,
     /// Custom payloads for the server, sent at the tick.
     outbox: Vec<(String, Vec<u8>)>,
     /// Settings to write back, and chat lines for the player.
     store: Vec<(String, String)>,
     chat: Vec<String>,
+    /// The protocol version each server answered, by [`server_name`], and
+    /// whether that changed since it was last handed out to keep.
+    servers: BTreeMap<String, i32>,
+    servers_changed: bool,
     shared: Arc<Shared>,
     mixer: Arc<Mutex<Mixer>>,
     mic: Arc<MicQueue>,
     devices: Arc<Mutex<Devices>>,
-    redirect: Option<Redirect>,
     menu: ui::Menu,
 }
 
@@ -292,7 +245,6 @@ fn voice() -> MutexGuard<'static, Voice> {
     static VOICE: LazyLock<Mutex<Voice>> = LazyLock::new(|| {
         Mutex::new(Voice {
             settings: Settings::default(),
-            loaded: false,
             session: None,
             outbox: Vec::new(),
             store: Vec::new(),
@@ -301,7 +253,8 @@ fn voice() -> MutexGuard<'static, Voice> {
             mixer: Arc::default(),
             mic: Arc::default(),
             devices: Arc::new(Mutex::new(Devices::default())),
-            redirect: None,
+            servers: BTreeMap::new(),
+            servers_changed: false,
             menu: ui::Menu::default(),
         })
     });
@@ -324,14 +277,25 @@ pub fn mixer() -> Arc<Mutex<Mixer>> {
     voice().mixer.clone()
 }
 
-/// The settings key a server's remembered version is kept under.
-fn compat_key(address: &str) -> String {
-    let clean: String = address
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
-        .collect();
-    format!("compat.{clean}")
+/// The name a server's remembered version is kept under.
+fn server_name(address: &str) -> String {
+    let clean = |c: char| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' };
+    address.to_lowercase().chars().map(clean).collect()
+}
+
+/// The versions servers answered, as [`servers_text`] writes them: a line each,
+/// the server's name and the version. Anything else is skipped.
+pub fn load_servers(text: &str) {
+    let line = |line: &str| {
+        let (name, compat) = line.split_once(' ')?;
+        let compat = compat.trim().parse().ok().filter(|c| [COMPAT_26, COMPAT_27].contains(c))?;
+        Some((name.to_owned(), compat))
+    };
+    voice().servers.extend(text.lines().filter_map(line));
+}
+
+fn servers_text(servers: &BTreeMap<String, i32>) -> String {
+    servers.iter().map(|(name, compat)| format!("{name} {compat}\n")).collect()
 }
 
 impl Voice {
@@ -344,6 +308,10 @@ impl Voice {
         c.volume = s.volume as f32 / 100.0;
         c.mic_gain = s.mic_gain as f32 / 100.0;
         c.threshold_db = s.threshold as f32;
+        drop(c);
+        if s.disabled {
+            self.mixer.lock().unwrap().clear();
+        }
     }
 
     fn save(&mut self) {
@@ -368,6 +336,7 @@ impl Voice {
     fn leave(&mut self) {
         // The connection's threads stop as it drops.
         self.session = None;
+        self.outbox.clear();
         self.shared.transmitting.store(false, Ordering::Relaxed);
         self.shared.talking.lock().unwrap().clear();
         *self.shared.status.lock().unwrap() = Status::Idle;
@@ -380,11 +349,11 @@ impl Voice {
             self.chat.push("Voice chat: the server sent a secret this version can't read".into());
             return;
         };
-        let Some(redirect) = self.redirect else { return };
         let Some(session) = self.session.as_mut() else { return };
         if session.remembered != Some(secret.compat) {
             session.remembered = Some(secret.compat);
-            self.store.push((compat_key(&session.address), secret.compat.to_string()));
+            self.servers.insert(server_name(&session.address), secret.compat);
+            self.servers_changed = true;
         }
         // A new secret replaces the connection.
         session.conn = None;
@@ -400,14 +369,10 @@ impl Voice {
         session.conn = Some(Conn::start(
             secret,
             server,
-            redirect,
             self.shared.clone(),
             self.mixer.clone(),
             self.mic.clone(),
         ));
-        if session.audio.is_none() && SOUND_CARD.load(Ordering::Relaxed) {
-            session.audio = Some(AudioIo::start(self.mixer.clone(), self.mic.clone(), self.devices.clone()));
-        }
         self.send_state();
     }
 
@@ -469,18 +434,13 @@ impl Voice {
         }
     }
 
-    fn tick(&mut self, world: World, get: &dyn Fn(&str) -> Option<String>) {
-        if !self.loaded {
-            self.loaded = true;
-            self.settings = Settings::load(get);
-            self.apply_controls();
-        }
-        self.redirect = Some(world.redirect);
+    fn tick(&mut self, world: World) {
+        self.shared.beat();
         if self.session.as_ref().is_some_and(|s| s.address != world.address) {
             self.leave();
         }
         if self.session.is_none() {
-            let remembered = get(&compat_key(world.address)).and_then(|v| v.parse().ok());
+            let remembered = self.servers.get(&server_name(world.address)).copied();
             self.session = Some(Session::new(world.address, remembered));
             self.send(("minecraft:register", proto::register_payload()));
         }
@@ -511,15 +471,27 @@ impl Voice {
             session.next_ask = now + Duration::from_secs(5);
             session.remembered = Some(compat);
         }
+        // The sound card opens with the connection, and again if it closed itself.
+        if session.conn.is_some()
+            && session.audio.as_ref().is_none_or(AudioIo::closed)
+            && SOUND_CARD.load(Ordering::Relaxed)
+        {
+            session.audio = Some(AudioIo::start(
+                self.shared.clone(),
+                self.mixer.clone(),
+                self.mic.clone(),
+                self.devices.clone(),
+            ));
+        }
     }
 }
 
 /// A tick in a server's world (`world`), or out of one (None). Returns the
-/// custom payloads to send the server and the settings to store.
-pub fn tick(world: Option<World>, get: &dyn Fn(&str) -> Option<String>) -> Tick {
+/// custom payloads to send the server and what to keep.
+pub fn tick(world: Option<World>) -> Tick {
     let mut v = voice();
     match world {
-        Some(w) => v.tick(w, get),
+        Some(w) => v.tick(w),
         None => {
             if v.session.is_some() {
                 v.leave();
@@ -529,6 +501,7 @@ pub fn tick(world: Option<World>, get: &dyn Fn(&str) -> Option<String>) -> Tick 
     Tick {
         payloads: std::mem::take(&mut v.outbox),
         store: std::mem::take(&mut v.store),
+        servers: std::mem::take(&mut v.servers_changed).then(|| servers_text(&v.servers)),
         chat: std::mem::take(&mut v.chat),
     }
 }
@@ -536,8 +509,21 @@ pub fn tick(world: Option<World>, get: &dyn Fn(&str) -> Option<String>) -> Tick 
 #[derive(Default)]
 pub struct Tick {
     pub payloads: Vec<(String, Vec<u8>)>,
+    /// Settings to keep.
     pub store: Vec<(String, String)>,
+    /// The servers' versions to keep, when they changed: [`load_servers`] reads them.
+    pub servers: Option<String>,
     pub chat: Vec<String>,
+}
+
+/// Payloads the connection couldn't take yet: first in line at the next tick.
+pub fn unsent(payloads: Vec<(String, Vec<u8>)>) {
+    voice().outbox.splice(0..0, payloads);
+}
+
+/// Whether voice chat runs here, so where the other players are matters.
+pub fn in_use() -> bool {
+    voice().session.as_ref().is_some_and(|s| s.secret.is_some())
 }
 
 /// A custom payload from the server: true when it was the voice chat's.
@@ -565,9 +551,6 @@ pub fn key(which: Key, down: bool) -> Option<String> {
             v.settings.disabled = !v.settings.disabled;
             v.save();
             v.send_state();
-            if v.settings.disabled {
-                v.mixer.lock().unwrap().clear();
-            }
             return Some(if v.settings.disabled { "Voice chat off" } else { "Voice chat on" }.into());
         }
         _ => {}
@@ -575,24 +558,7 @@ pub fn key(which: Key, down: bool) -> Option<String> {
     None
 }
 
-pub fn settings_buttons() -> Vec<String> {
-    voice().settings.buttons()
-}
-
-pub fn settings_click(button: usize) {
-    voice().click(button);
-}
-
 impl Voice {
-    fn click(&mut self, button: usize) {
-        let before = (self.settings.muted, self.settings.disabled);
-        self.settings.click(button);
-        self.save();
-        if before != (self.settings.muted, self.settings.disabled) {
-            self.send_state();
-        }
-    }
-
     /// Where the voice is going and what has come back, to tell a blocked
     /// port from packets this client can't read.
     fn connecting_line(&self) -> String {
@@ -665,10 +631,24 @@ impl Voice {
             v.session.as_ref().and_then(|s| s.groups.get(&id)).map(|g| (g.name.clone(), g.has_password))
         };
         match action {
-            A::Mode => self.click(0),
-            A::Mute => self.click(1),
-            A::Disable => self.click(2),
-            A::Labels => self.click(8),
+            A::Mode => {
+                self.settings.mode = if self.settings.mode == Mode::Voice { Mode::PushToTalk } else { Mode::Voice };
+                self.save();
+            }
+            A::Mute => {
+                self.settings.muted = !self.settings.muted;
+                self.save();
+                self.send_state();
+            }
+            A::Disable => {
+                self.settings.disabled = !self.settings.disabled;
+                self.save();
+                self.send_state();
+            }
+            A::Labels => {
+                self.settings.group_labels = !self.settings.group_labels;
+                self.save();
+            }
             A::Volume(d) => {
                 self.settings.volume = (self.settings.volume as i32 + d).clamp(0, 200) as u32;
                 self.save();
@@ -802,19 +782,20 @@ pub fn key_char(key: &str) -> Option<char> {
     chars.next().is_none().then_some(c)
 }
 
-/// Loads the stored settings before the first world, for the settings page.
+/// Reads the kept settings (`get`): at the start, and after the player changed
+/// one on the settings page. Ones kept as a version before 2.0 did are handed
+/// out to keep again, as the settings page reads them.
 pub fn load(get: &dyn Fn(&str) -> Option<String>) {
     let mut v = voice();
-    if !v.loaded {
-        v.loaded = true;
-        v.settings = Settings::load(get);
-        v.apply_controls();
+    let new = Settings::load(get);
+    let old = std::mem::replace(&mut v.settings, new);
+    v.apply_controls();
+    let words = |(k, value): &(&str, String)| ["mode", "protocol"].contains(k) && get(k).is_some_and(|kept| kept != *value);
+    let again: Vec<_> = v.settings.stored().into_iter().filter(words).map(|(k, value)| (k.to_owned(), value)).collect();
+    v.store.extend(again);
+    if (old.muted, old.disabled) != (v.settings.muted, v.settings.disabled) {
+        v.send_state();
     }
-}
-
-/// Settings changed since the last call, to store.
-pub fn take_store() -> Vec<(String, String)> {
-    std::mem::take(&mut voice().store)
 }
 
 /// A line of the status the HUD shows, and its colour.
@@ -831,7 +812,7 @@ const RED: u32 = 0xFF5555;
 const YELLOW: u32 = 0xFFFF55;
 
 /// The status for the HUD, top line first: nothing on a server without
-/// voice chat.
+/// voice chat. `ptt_key` is the push to talk key, already named.
 pub fn hud(ptt_key: &str) -> Vec<Line> {
     let v = voice();
     let Some(session) = v.session.as_ref().filter(|_| v.settings.hud) else {
@@ -870,7 +851,7 @@ pub fn hud(ptt_key: &str) -> Vec<Line> {
         lines.push(if whisper { line("Whispering".into(), AQUA) } else { line("Talking".into(), GREEN) });
     } else if status == Status::Connected {
         lines.push(match v.settings.mode {
-            Mode::PushToTalk => line(format!("Push to talk: {}", key_label(ptt_key)), GREY),
+            Mode::PushToTalk => line(format!("Push to talk: {ptt_key}"), GREY),
             Mode::Voice => line(format!("Voice activation ({:.0} dB)", v.shared.level()), GREY),
         });
     }
@@ -904,7 +885,7 @@ pub fn hud(ptt_key: &str) -> Vec<Line> {
 
 /// The group names to draw above the players the camera sees, on a `size`
 /// screen.
-pub fn group_labels(camera: &labels::Camera, size: [f32; 2]) -> Vec<labels::Label> {
+pub fn group_labels(camera: &labels::Camera<'_>, size: [f32; 2]) -> Vec<labels::Label> {
     let v = voice();
     let Some(session) = v.session.as_ref().filter(|s| v.settings.group_labels && s.secret.is_some()) else {
         return Vec::new();
@@ -922,8 +903,15 @@ pub fn group_labels(camera: &labels::Camera, size: [f32; 2]) -> Vec<labels::Labe
     labels::place(camera, size, &shown)
 }
 
+/// A binding as the menu and the status name it: the modifiers held with it
+/// (GLFW's bits) and the key.
+pub fn binding_label(key: &str, modifiers: u32) -> String {
+    let held = [(2, "Ctrl + "), (1, "Shift + "), (4, "Alt + ")];
+    held.iter().filter(|(bit, _)| modifiers & bit != 0).map(|(_, name)| *name).chain([key_label(key).as_str()]).collect()
+}
+
 /// `key.keyboard.caps.lock` → `Caps Lock`.
-pub fn key_label(key: &str) -> String {
+fn key_label(key: &str) -> String {
     let name = key.strip_prefix("key.keyboard.").or_else(|| key.strip_prefix("key.mouse.")).unwrap_or(key);
     if name == "unknown" {
         return "not bound".into();
@@ -945,7 +933,7 @@ const HELP: &[&str] = &[
     "/vc off, /vc on - all of voice chat",
     "/vc mode ptt|voice - push to talk or voice activation",
     "/vc volume <0-200> - everyone's voices",
-    "/vc volume <player> <0-200> - one player's voice",
+    "/vc volume <player> <0-400> - one player's voice",
     "/vc gain <10-500> - the microphone's gain",
     "/vc threshold <-127-0> - the voice activation level, in dB",
     "/vc groups - the server's groups",
@@ -1132,7 +1120,7 @@ mod tests {
     use super::*;
 
     fn world(address: &str) -> World<'_> {
-        World { address, listener: None, players: Vec::new(), redirect: |h, p| (h.to_owned(), p) }
+        World { address, listener: None, players: Vec::new() }
     }
 
     /// The tests share the one voice chat.
@@ -1141,18 +1129,17 @@ mod tests {
     #[test]
     fn asks_for_the_secret_with_one_version() {
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let none = |_: &str| None;
-        let t = tick(Some(world("play.example.net")), &none);
+        let t = tick(Some(world("play.example.net")));
         assert_eq!(t.payloads[0].0, "minecraft:register");
         assert!(t.payloads.iter().all(|(c, _)| c != "voicechat:request_secret"));
         voice().session.as_mut().unwrap().next_ask = Instant::now();
-        let t = tick(Some(world("play.example.net")), &none);
+        let t = tick(Some(world("play.example.net")));
         assert_eq!(t.payloads, vec![("voicechat:request_secret".into(), 20i32.to_be_bytes().to_vec())]);
         voice().session.as_mut().unwrap().next_ask = Instant::now();
-        let t = tick(Some(world("play.example.net")), &none);
+        let t = tick(Some(world("play.example.net")));
         assert_eq!(t.payloads[0].1, 20i32.to_be_bytes().to_vec());
         assert!(!payload("minecraft:brand", b""));
-        let t = tick(None, &none);
+        let t = tick(None);
         assert!(t.payloads.is_empty());
         assert!(voice().session.is_none());
     }
@@ -1161,11 +1148,10 @@ mod tests {
     fn shows_other_players_groups() {
         use buf::Writer;
         let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let none = |_: &str| None;
-        tick(None, &none);
+        tick(None);
         let mut w = world("groups.example.net");
         w.players = vec![(0xA, [0.0, 65.62, 10.0]), (0xB, [3.0, 65.62, 12.0])];
-        tick(Some(w), &none);
+        tick(Some(w));
         // As a 2.6 server sends them: a secret, the groups, then the states.
         let mut secret = Writer::new();
         secret.raw(&[1; 16]).i32(24454).uuid(0xC).u8(0).i32(1275);
@@ -1190,13 +1176,14 @@ mod tests {
         joined.bool(true).uuid(0x61).bool(false);
         payload("voicechat:joined_group", &joined.finish());
 
-        let camera = labels::Camera { pos: [0.0, 65.62, 0.0], yaw: 0.0, pitch: 0.0, fov: 70.0 };
+        let project = |p: [f64; 3]| (p[2] > 0.0).then(|| [-p[0] / p[2] / 2.0, (p[1] - 65.62) / p[2]].map(|v| v as f32));
+        let camera = labels::Camera { pos: [0.0, 65.62, 0.0], project: &project };
         let shown = group_labels(&camera, [400.0, 200.0]);
         let texts: Vec<_> = shown.iter().map(|l| (l.text.as_str(), l.rgb)).collect();
         assert_eq!(texts, vec![("[Miners]", 0xFFFF55), ("[Builders]", 0x55FF55)]);
         let list = command("vc groups").unwrap();
         assert_eq!(list, vec!["Builders (yours): Alex, Me", "Miners: Bea"]);
-        let hud: Vec<String> = hud("key.keyboard.v").into_iter().map(|l| l.text).collect();
+        let hud: Vec<String> = hud("V").into_iter().map(|l| l.text).collect();
         assert!(hud.contains(&"Group: Builders".to_owned()) && hud.contains(&"  with Alex".to_owned()), "{hud:?}");
 
         // The menu: a password group asks for its password, then joins.
@@ -1213,7 +1200,7 @@ mod tests {
         let has = |d: &[ui::Draw], want: &str| d.iter().any(|d| matches!(d, ui::Draw::Text(t, ..) if t == want));
         assert!(has(&draws, "Caps Lock") && has(&draws, "Miners (password)") && has(&draws, "Alex, Me"));
         let join = voice().menu.hit_rect(&ui::Action::Join(0x62)).unwrap();
-        tick(Some(world("groups.example.net")), &none);
+        tick(Some(world("groups.example.net")));
         menu_click([join[0] + 1.0, join[1] + 1.0]);
         assert_eq!(voice().menu.joining, Some(0x62));
         menu_char('v');
@@ -1221,24 +1208,75 @@ mod tests {
             menu_char(c);
         }
         menu_key("key.keyboard.enter", false, DEFAULT_MENU);
-        let t = tick(Some(world("groups.example.net")), &none);
+        let t = tick(Some(world("groups.example.net")));
         assert_eq!(t.payloads, vec![proto::join_group(0x62, Some("hunter2"))].into_iter().map(|(c, d)| (c.to_owned(), d)).collect::<Vec<_>>());
         menu_key(DEFAULT_MENU, false, DEFAULT_MENU);
         assert!(menu_take_close() && !menu_is_open());
-        tick(None, &none);
+        tick(None);
     }
 
     #[test]
-    fn settings_round_trip_and_cycle() {
-        let mut s = Settings::default();
-        s.click(0);
-        s.click(3);
-        s.click(6);
+    fn settings_round_trip_and_read_the_old_words() {
+        let s = Settings { mode: Mode::Voice, volume: 125, protocol: Protocol::V27, muted: true, ..Settings::default() };
         let stored: HashMap<_, _> = s.stored().into_iter().collect();
-        let back = Settings::load(&|k| stored.get(k).cloned());
-        assert_eq!(back, s);
-        assert_eq!((back.mode, back.volume, back.protocol), (Mode::Voice, 125, Protocol::V26));
-        assert_eq!(key_label("key.keyboard.caps.lock"), "Caps Lock");
-        assert_eq!(compat_key("Play.Example.net:25565"), "compat.play.example.net_25565");
+        assert_eq!(Settings::load(&|k| stored.get(k).cloned()), s);
+        // As 1.x kept them.
+        let old = HashMap::from([("mode", "voice"), ("protocol", "2.6"), ("volume", "75"), ("hud", "false")]);
+        let back = Settings::load(&|k| old.get(k).map(|v| v.to_string()));
+        assert_eq!((back.mode, back.volume, back.protocol, back.hud), (Mode::Voice, 75, Protocol::V26, false));
+    }
+
+    #[test]
+    fn old_words_are_kept_again_as_the_settings_page_reads_them() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        tick(None);
+        let mut kept = HashMap::from([("mode".to_owned(), "voice".to_owned()), ("protocol".into(), "auto".into())]);
+        load(&|k| kept.get(k).cloned());
+        let store = tick(None).store;
+        assert_eq!(store, vec![("mode".to_owned(), "1".to_owned()), ("protocol".into(), "0".into())]);
+        kept.extend(store);
+        load(&|k| kept.get(k).cloned());
+        assert!(tick(None).store.is_empty());
+        load(&|_| None);
+        assert!(tick(None).store.is_empty(), "defaults are not written out");
+    }
+
+    #[test]
+    fn automatic_asks_with_the_version_that_answered_before() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        tick(None);
+        load_servers("new.example.net_25570 21\nbroken\nother.example.net 99\n");
+        let ask = |address: &str| {
+            tick(Some(world(address)));
+            voice().session.as_mut().unwrap().next_ask = Instant::now();
+            tick(Some(world(address))).payloads
+        };
+        assert_eq!(ask("New.example.net:25570"), vec![("voicechat:request_secret".into(), 21i32.to_be_bytes().to_vec())]);
+        assert_eq!(ask("other.example.net"), vec![("voicechat:request_secret".into(), 20i32.to_be_bytes().to_vec())]);
+        assert_eq!(servers_text(&voice().servers), "new.example.net_25570 21\n");
+        tick(None);
+    }
+
+    #[test]
+    fn payloads_the_connection_refused_go_first_and_only_to_their_server() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        tick(None);
+        let first = tick(Some(world("a.example.net"))).payloads;
+        assert_eq!(first[0].0, "minecraft:register");
+        unsent(first.clone());
+        voice().send(proto::leave_group());
+        let again = tick(Some(world("a.example.net"))).payloads;
+        assert_eq!((&again[..1], again[1].0.as_str()), (&first[..], "voicechat:leave_group"));
+        unsent(again);
+        let other = tick(Some(world("b.example.net"))).payloads;
+        assert_eq!(other, first);
+        tick(None);
+    }
+
+    #[test]
+    fn names_bindings_as_the_menu_shows_them() {
+        assert_eq!(binding_label("key.keyboard.caps.lock", 0), "Caps Lock");
+        assert_eq!(binding_label("key.keyboard.v", 3), "Ctrl + Shift + V");
+        assert_eq!(binding_label("key.keyboard.unknown", 0), "not bound");
     }
 }

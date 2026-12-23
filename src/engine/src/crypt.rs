@@ -1,51 +1,40 @@
 //! `Secret.encrypt` / `decrypt`: AES-128-GCM with a random 12 byte IV in
 //! front of the ciphertext and its 16 byte tag.
-use ring::aead::{AES_128_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
-use ring::rand::{SecureRandom, SystemRandom};
+use aes_gcm::aead::{AeadInPlace, KeyInit};
+use aes_gcm::{Aes128Gcm, Nonce, Tag};
 
-pub struct Crypt {
-    key: LessSafeKey,
-    rng: SystemRandom,
-}
+const NONCE_LEN: usize = 12;
+const TAG_LEN: usize = 16;
+
+pub struct Crypt(Aes128Gcm);
 
 impl Crypt {
     pub fn new(secret: &[u8; 16]) -> Self {
-        let key = UnboundKey::new(&AES_128_GCM, secret).expect("16 byte AES key");
-        Self { key: LessSafeKey::new(key), rng: SystemRandom::new() }
+        Self(Aes128Gcm::new(secret.into()))
     }
 
     pub fn encrypt(&self, plain: &[u8]) -> Vec<u8> {
         let mut iv = [0u8; NONCE_LEN];
-        self.rng.fill(&mut iv).expect("system randomness");
-        let mut out = Vec::with_capacity(NONCE_LEN + plain.len() + 16);
+        getrandom::fill(&mut iv).expect("system randomness");
+        let mut out = Vec::with_capacity(NONCE_LEN + plain.len() + TAG_LEN);
         out.extend_from_slice(&iv);
-        let mut body = plain.to_vec();
-        self.key
-            .seal_in_place_append_tag(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut body)
+        out.extend_from_slice(plain);
+        let tag = self
+            .0
+            .encrypt_in_place_detached(Nonce::from_slice(&iv), b"", &mut out[NONCE_LEN..])
             .expect("sealing a packet");
-        out.extend_from_slice(&body);
+        out.extend_from_slice(&tag);
         out
     }
 
     /// None for a packet that wasn't sealed with this secret.
     pub fn decrypt(&self, payload: &[u8]) -> Option<Vec<u8>> {
-        if payload.len() < NONCE_LEN + 16 {
-            return None;
-        }
-        let iv: [u8; NONCE_LEN] = payload[..NONCE_LEN].try_into().ok()?;
-        let mut body = payload[NONCE_LEN..].to_vec();
-        let plain = self
-            .key
-            .open_in_place(Nonce::assume_unique_for_key(iv), Aad::empty(), &mut body)
-            .ok()?;
-        Some(plain.to_vec())
+        let (iv, sealed) = payload.split_at_checked(NONCE_LEN)?;
+        let (body, tag) = sealed.split_at_checked(sealed.len().checked_sub(TAG_LEN)?)?;
+        let mut plain = body.to_vec();
+        self.0.decrypt_in_place_detached(Nonce::from_slice(iv), b"", &mut plain, Tag::from_slice(tag)).ok()?;
+        Some(plain)
     }
-}
-
-pub fn random_uuid() -> u128 {
-    let mut b = [0u8; 16];
-    SystemRandom::new().fill(&mut b).expect("system randomness");
-    u128::from_be_bytes(b)
 }
 
 #[cfg(test)]
@@ -59,6 +48,8 @@ mod tests {
         assert_eq!(sealed.len(), 12 + 11 + 16);
         assert_eq!(a.decrypt(&sealed).unwrap(), b"hello voice");
         assert!(Crypt::new(&[8; 16]).decrypt(&sealed).is_none());
+        // Shorter than an IV and a tag.
+        assert!(a.decrypt(&sealed[..27]).is_none() && a.decrypt(&[]).is_none());
     }
 
     /// NIST GCM test case 3 (AES-128, 96 bit IV): Java's

@@ -13,8 +13,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Where a server address leads (its SRV record): the game's own resolver.
-pub type Redirect = fn(&str, u16) -> (String, u16);
+/// With no game tick for this long nothing is sent: the game hangs, or the mod
+/// was turned off in Options > Mods, which stops its hooks.
+const PAUSE: Duration = Duration::from_secs(2);
+/// And after this long the connection and the sound card close.
+pub const HANG_UP: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -82,11 +85,20 @@ pub struct Shared {
     pub tries: AtomicU32,
     pub received: AtomicU32,
     pub unreadable: AtomicU32,
+    /// When the game last ticked with a server joined.
+    beat: Mutex<Option<Instant>>,
 }
 
 impl Shared {
     pub fn level(&self) -> f32 {
         f32::from_bits(self.mic_level.load(Ordering::Relaxed))
+    }
+    pub fn beat(&self) {
+        *self.beat.lock().unwrap() = Some(Instant::now());
+    }
+    /// Whether the game ticked within `limit`.
+    pub fn alive(&self, limit: Duration) -> bool {
+        self.beat.lock().unwrap().is_some_and(|at| at.elapsed() < limit)
     }
     fn set_status(&self, s: Status) {
         *self.status.lock().unwrap() = s;
@@ -102,7 +114,6 @@ impl Conn {
     pub fn start(
         secret: Secret,
         server: (String, u16),
-        redirect: Redirect,
         shared: Arc<Shared>,
         mixer: Arc<Mutex<Mixer>>,
         mic: Arc<MicQueue>,
@@ -113,7 +124,7 @@ impl Conn {
         let thread = std::thread::Builder::new()
             .name("voicechat-net".into())
             .spawn(move || {
-                let result = run(secret, server, redirect, &shared, &mixer, mic, &flag);
+                let result = run(secret, server, &shared, &mixer, mic, &flag);
                 mixer.lock().unwrap().clear();
                 shared.transmitting.store(false, Ordering::Relaxed);
                 shared.set_status(match result {
@@ -151,14 +162,13 @@ fn resolve(host: &str, port: u16) -> Result<SocketAddr, String> {
 fn run(
     secret: Secret,
     (server_host, server_port): (String, u16),
-    redirect: Redirect,
     shared: &Arc<Shared>,
     mixer: &Arc<Mutex<Mixer>>,
     mic: Arc<MicQueue>,
     stop: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     // The game connected to the SRV target, if any: so does the voice.
-    let (game_host, _) = redirect(&server_host, server_port);
+    let (game_host, _) = crate::dns::redirect(&server_host, server_port);
     let (host, port) = secret.voice_address(&game_host);
     let addr = resolve(&host, port)?;
     *shared.voice_target.lock().unwrap() = addr.to_string();
@@ -196,6 +206,9 @@ fn run(
     let result = loop {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
+        }
+        if !shared.alive(HANG_UP) {
+            break Err("the game stopped answering".into());
         }
         let now = Instant::now();
         if !connected.load(Ordering::Relaxed) {
@@ -372,7 +385,7 @@ fn mic_loop(socket: &UdpSocket, link: &Link, shared: &Shared, mic: &MicQueue, st
         let db = if peak > 0.0 { (20.0 * peak.log10()).max(-127.0) } else { -127.0 };
         shared.mic_level.store(db.to_bits(), Ordering::Relaxed);
 
-        let can = connected.load(Ordering::Relaxed) && !c.muted && !c.disabled;
+        let can = connected.load(Ordering::Relaxed) && !c.muted && !c.disabled && shared.alive(PAUSE);
         let mut talk = can
             && match c.mode {
                 Mode::PushToTalk => c.ptt || c.whisper,
@@ -398,5 +411,89 @@ fn mic_loop(socket: &UdpSocket, link: &Link, shared: &Shared, mic: &MicQueue, st
             hold = 0;
         }
         shared.transmitting.store(sending, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::buf::{Reader, Writer};
+    use crate::crypt::Crypt;
+    use crate::proto::MAGIC;
+
+    const KEY: [u8; 16] = [5; 16];
+
+    /// The plain body of a client's datagram.
+    fn open(crypt: &Crypt, datagram: &[u8]) -> Vec<u8> {
+        let mut r = Reader::new(datagram);
+        assert_eq!((r.u8().unwrap(), r.uuid().unwrap()), (MAGIC, 0xC));
+        crypt.decrypt(r.byte_array(4096).unwrap()).unwrap()
+    }
+
+    /// A server on this computer: it takes the client in, and sends what the
+    /// client says back as another player's voice in the group.
+    #[test]
+    fn connects_and_talks_with_a_server() {
+        if crate::opus::check().is_err() {
+            eprintln!("no libopus here: skipped");
+            return;
+        }
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut secret = Writer::new();
+        secret.raw(&KEY).i32(server.local_addr().unwrap().port().into()).uuid(0xC).u8(0).i32(1275);
+        secret.raw(&48f64.to_be_bytes()).i32(1000).bool(true).utf("").bool(false);
+        let secret = Secret::parse(&secret.finish()).unwrap();
+
+        let (shared, mixer, mic) = (Arc::<Shared>::default(), Arc::<Mutex<Mixer>>::default(), Arc::<MicQueue>::default());
+        shared.beat();
+        shared.controls.lock().unwrap().ptt = true;
+        let conn = Conn::start(secret, ("127.0.0.1".into(), 25565), shared.clone(), mixer.clone(), mic.clone());
+
+        let crypt = Crypt::new(&KEY);
+        let mut buf = [0; 4096];
+        let mut echoed = 0;
+        while echoed < 3 {
+            let (n, client) = server.recv_from(&mut buf).expect("the client went quiet");
+            let plain = open(&crypt, &buf[..n]);
+            let answer = match plain[0] {
+                0x5 => vec![0x6],
+                0x9 => {
+                    let tone = |i| (i as f32 * 0.06).sin() * 0.5;
+                    mic.push(&(0..FRAME * 10).map(tone).collect::<Vec<f32>>());
+                    vec![0xA]
+                }
+                0x1 => {
+                    let mut r = Reader::new(&plain[1..]);
+                    let (voice, sequence) = (r.byte_array(1275).unwrap(), r.i64().unwrap());
+                    assert_eq!(sequence, echoed);
+                    echoed += 1;
+                    Writer::new().u8(0x3).uuid(1).uuid(0xA).byte_array(voice).i64(sequence).u8(0).finish()
+                }
+                other => panic!("packet {other}"),
+            };
+            let datagram = Writer::new().u8(MAGIC).byte_array(&crypt.encrypt(&answer)).finish();
+            server.send_to(&datagram, client).unwrap();
+        }
+        assert_eq!(*shared.status.lock().unwrap(), Status::Connected);
+        let heard = |m: &mut Mixer| (0..FRAME * 3).map(|_| m.sample(48_000)[0].abs()).fold(0f32, f32::max);
+        let until = Instant::now() + Duration::from_secs(5);
+        while heard(&mut mixer.lock().unwrap()) < 0.1 {
+            assert!(Instant::now() < until, "nothing to hear");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(shared.talking.lock().unwrap().contains_key(&0xA));
+        drop(conn);
+        assert_eq!(*shared.status.lock().unwrap(), Status::Idle);
+    }
+
+    #[test]
+    fn hangs_up_when_the_game_does_not_tick() {
+        let shared = Arc::<Shared>::default();
+        assert!(!shared.alive(HANG_UP));
+        shared.beat();
+        assert!(shared.alive(PAUSE));
+        *shared.beat.lock().unwrap() = Instant::now().checked_sub(PAUSE);
+        assert!(!shared.alive(PAUSE) && shared.alive(HANG_UP));
     }
 }

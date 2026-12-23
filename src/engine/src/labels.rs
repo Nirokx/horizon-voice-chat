@@ -1,14 +1,11 @@
 //! Labels above players in the world: which voice chat group each is in, as
-//! the camera the last frame drew from sees them. The projection is the
-//! waypoints mod's.
+//! the camera the frame is drawn from sees them.
 
-/// The camera: its position, yaw and pitch in degrees, vertical field of view.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Camera {
+/// The frame's camera: its position, and where it draws a point of the world,
+/// as normalised device x and y (-1 to 1, y up); None behind it.
+pub struct Camera<'a> {
     pub pos: [f64; 3],
-    pub yaw: f32,
-    pub pitch: f32,
-    pub fov: f32,
+    pub project: &'a dyn Fn([f64; 3]) -> Option<[f32; 2]>,
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -17,41 +14,6 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-}
-
-/// `Entity.calculateViewVector`: 0 yaw faces south, positive pitch down.
-fn forward(yaw: f32, pitch: f32) -> [f64; 3] {
-    let (y, p) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-    [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
-}
-
-/// The camera's forward, right and up. Right comes from the yaw alone, so
-/// looking straight up or down still has one.
-fn basis(yaw: f32, pitch: f32) -> ([f64; 3], [f64; 3], [f64; 3]) {
-    let f = forward(yaw, pitch);
-    let y = f64::from(yaw).to_radians();
-    let r = [-y.cos(), 0.0, -y.sin()];
-    (f, r, cross(r, f))
-}
-
-/// `point` on a `size` screen, as the world's perspective projection draws
-/// it; None behind the camera.
-pub fn project(camera: &Camera, point: [f64; 3], size: [f32; 2]) -> Option<[f32; 2]> {
-    let (f, r, u) = basis(camera.yaw, camera.pitch);
-    let d = sub(point, camera.pos);
-    let z = dot(d, f);
-    if z < 0.05 || size[1] <= 0.0 {
-        return None;
-    }
-    let t = (f64::from(camera.fov).to_radians() / 2.0).tan();
-    let aspect = f64::from(size[0]) / f64::from(size[1]);
-    let nx = dot(d, r) / (z * t * aspect);
-    let ny = dot(d, u) / (z * t);
-    Some([((nx + 1.0) / 2.0 * f64::from(size[0])) as f32, ((1.0 - ny) / 2.0 * f64::from(size[1])) as f32])
 }
 
 /// Labels show for players this close.
@@ -69,7 +31,7 @@ pub struct Label {
 
 /// The labels for `players` (eye position, group name, whether it is the
 /// player's own group), the farthest first so the nearest draws on top.
-pub fn place(camera: &Camera, size: [f32; 2], players: &[([f64; 3], String, bool)]) -> Vec<Label> {
+pub fn place(camera: &Camera<'_>, size: [f32; 2], players: &[([f64; 3], String, bool)]) -> Vec<Label> {
     let mut placed: Vec<(f64, Label)> = players
         .iter()
         .filter_map(|(eye, group, ours)| {
@@ -79,7 +41,8 @@ pub fn place(camera: &Camera, size: [f32; 2], players: &[([f64; 3], String, bool
             if distance > RANGE {
                 return None;
             }
-            let at = project(camera, point, size)?;
+            let [x, y] = (camera.project)(point)?;
+            let at = [(x + 1.0) / 2.0 * size[0], (1.0 - y) / 2.0 * size[1]];
             let on_screen = (0.0..=size[0]).contains(&at[0]) && (0.0..=size[1]).contains(&at[1]);
             on_screen.then(|| {
                 (distance, Label { text: format!("[{group}]"), at, rgb: if *ours { 0x55FF55 } else { 0xFFFF55 } })
@@ -96,7 +59,9 @@ mod tests {
 
     #[test]
     fn a_player_ahead_gets_a_label_above_the_middle() {
-        let camera = Camera { pos: [0.0, 65.62, 0.0], yaw: 0.0, pitch: 0.0, fov: 70.0 };
+        // Looking south along +Z, a field of view of 90 degrees.
+        let project = |p: [f64; 3]| (p[2] > 0.0).then(|| [-p[0] / p[2] / 2.0, (p[1] - 65.62) / p[2]].map(|v| v as f32));
+        let camera = Camera { pos: [0.0, 65.62, 0.0], project: &project };
         let size = [400.0, 200.0];
         let players = vec![
             ([0.0, 65.62, 10.0], "Builders".to_owned(), false),
